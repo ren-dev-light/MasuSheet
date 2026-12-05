@@ -377,7 +377,22 @@ impl KeptReader {
             }
         }
         if p.elements.iter().any(|e| e.slot == "oleObjects" || e.slot == "controls") {
-            cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
+            let has_ole = p.elements.iter().any(|e| e.slot == "oleObjects");
+            let has_unmodelled_vml = p
+                .vml
+                .as_ref()
+                .and_then(|v| std::str::from_utf8(&v.data).ok())
+                .is_some_and(|vml_str| {
+                    shape_spans(vml_str).into_iter().any(|(a, b)| {
+                        let sh = vml_str.get(a..b).unwrap_or("");
+                        sh.contains("ObjectType=\"")
+                            && !sh.contains("ObjectType=\"Checkbox\"")
+                            && !sh.contains("ObjectType=\"CheckBox\"")
+                    })
+                });
+            if has_ole || has_unmodelled_vml {
+                cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
+            }
         } else {
             p.vml = None;
         }
@@ -532,7 +547,7 @@ fn with_decls(frag: &str, decls: &[(String, String)]) -> String {
 }
 
 /// Byte ranges of the `<v:shape …>…</v:shape>` (or self-closed) elements in VML text.
-fn shape_spans(vml: &str) -> Vec<(usize, usize)> {
+pub(super) fn shape_spans(vml: &str) -> Vec<(usize, usize)> {
     let mut spans = vec![];
     let mut from = 0;
     while let Some(i) = vml.get(from..).and_then(|s| s.find("<v:shape")).map(|i| i + from) {

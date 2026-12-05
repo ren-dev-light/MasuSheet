@@ -71,6 +71,7 @@ class MasuSheetViewModel(
         val isPivotFieldsPaneOpen: Boolean = false,
         val dismissedPivotLauncherIds: Set<String> = emptySet(),
         val engineStepsCount: Int = 1,
+        val wasDirty: Boolean = false,
         val xlsxBackupBytes: ByteArray? = null,
         val backupWorkbookTitle: String = "",
         val backupActiveSheetIndex: Int = 0
@@ -137,7 +138,8 @@ class MasuSheetViewModel(
             activePivotTableId = _uiState.value.activePivotTableId,
             isPivotFieldsPaneOpen = _uiState.value.isPivotFieldsPaneOpen,
             dismissedPivotLauncherIds = _uiState.value.dismissedPivotLauncherIds.toSet(),
-            engineStepsCount = engineStepsCount.coerceAtLeast(0)
+            engineStepsCount = engineStepsCount.coerceAtLeast(0),
+            wasDirty = _uiState.value.isDirty
         )
 
     internal fun pushCustomOverlayUndoSnapshot(snapshot: CustomOverlayUndoSnapshot = captureCustomOverlaySnapshot()) {
@@ -168,6 +170,7 @@ class MasuSheetViewModel(
         val restoredPivotId = snapshot.activePivotTableId?.takeIf { it in validPivotIds }
         val restoredPivot = snapshot.pivotTables.firstOrNull { it.id == restoredPivotId }
         _uiState.value = cur.copy(
+            isDirty = snapshot.wasDirty,
             sheetObjects = snapshot.sheetObjects,
             selectedObjectId = validSelectedId,
             selectedObjectIds = validSelectedIds,
@@ -526,7 +529,7 @@ class MasuSheetViewModel(
         }
         _uiState.value = current.copy(
             workbookTitle = nextTitle,
-            isDirty = decorated.isDirty || customColWidths.isNotEmpty() || customRowHeights.isNotEmpty() || customWrapCells.isNotEmpty() || current.sheetObjects.isNotEmpty(),
+            isDirty = if (allowTitleUpdate) decorated.isDirty else (decorated.isDirty || current.isDirty),
             freezeRows = decorated.freezeRows,
             freezeCols = decorated.freezeCols,
             cellComments = mergedComments,

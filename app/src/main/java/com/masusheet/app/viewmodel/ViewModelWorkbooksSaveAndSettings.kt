@@ -688,6 +688,188 @@ fun MasuSheetViewModel.onConfirmSaveDirectlyToFolderAsync() {
 }
 
 /**
+ * [EN] Resolves `(sourceUri, normalizedExtension)` when the active workbook is backed by an existing
+ *      directly overwritable file (`.xlsx`, `.xlsm`, `.csv`, `.tsv`, `.html`), or `null` when unsaved
+ *      (blank/sample) or opened from an import-only legacy format (`.xls`, `.xlsb`, `.ods`).
+ * [JA] 現在のブックが直接上書き保存可能な既存ファイル（`.xlsx` / `.xlsm` / `.csv` / `.tsv` / `.html`）に紐づいている場合、
+ *      `(sourceUri, 正規化拡張子)` を返します（未保存の新規・サンプルブックや読込専用形式の場合は `null`）。
+ */
+internal fun MasuSheetViewModel.resolveDirectSaveTarget(): Pair<String, String>? {
+    val current = _uiState.value
+    val activeUri = currentActiveSourceUri.ifBlank {
+        current.openWorkbooks.firstOrNull { it.id == current.activeWorkbookId }?.sourceUri.orEmpty()
+    }.trim()
+    if (activeUri.isEmpty()) return null
+    val rawExt = MasuSheetConfig.extractExtensionOrDefault(current.workbookTitle, "")
+        .lowercase()
+        .ifBlank {
+            MasuSheetConfig.extractExtensionOrDefault(documentGateway.resolveDisplayName(activeUri), "").lowercase()
+        }
+    if (rawExt !in setOf("xlsx", "xlsm", "csv", "tsv", "html", "htm")) {
+        return null
+    }
+    return activeUri to MasuSheetConfig.normalizeExportExtension(rawExt, "xlsx")
+}
+
+/**
+ * [EN] Performs 1-tap direct overwrite `Save` (`Ctrl+S`) to the active workbook's bound `sourceUri`
+ *      without opening any dialog. Automatically falls back to `Save As` ([onTriggerSave]) if the
+ *      workbook has never been saved yet, uses an import-only source format, or resides on a read-only URI.
+ * [JA] 開いている既存ファイル（または一度「名前を付けて保存」したファイル）の `sourceUri` に対して、
+ *      ダイアログを開かず1タップで即座に上書き保存します。新規・未保存ブックや書込不可URIの場合は自動的に「名前を付けて保存」を開きます。
+ */
+fun MasuSheetViewModel.onQuickSaveOrSaveAs(): Boolean {
+    val target = resolveDirectSaveTarget()
+    if (target == null) {
+        onTriggerSave()
+        return false
+    }
+    val (targetUri, ext) = target
+    val current = _uiState.value
+    val finalName = MasuSheetConfig.sanitizeWorkbookFileName(current.workbookTitle, ext)
+    val bytes = buildExportBytesForFormat(finalName, ext)
+    if (bytes == null) {
+        _uiState.value = current.copy(
+            errorMessage = if (current.language == "en") {
+                "Native spreadsheet engine is unavailable for binary export ($finalName). Saved data was protected from overwrite."
+            } else {
+                "ネイティブ計算エンジンが未ロードのためバイナリ出力を中止し、既存ファイルの上書き破損を防止しました: $finalName"
+            }
+        )
+        return false
+    }
+    val ok = documentGateway.writeBytes(targetUri, bytes)
+    return if (ok) {
+        currentActiveSourceUri = targetUri
+        val savedSnap = engineGateway.executeCommand("file.markSaved", "{\"title\":${JSONObject.quote(finalName)}}")
+        preferencesRepository.recordRecentWorkbook(finalName)
+        _uiState.value = _uiState.value.copy(
+            workbookTitle = finalName,
+            saveDialogBaseName = MasuSheetConfig.extractBaseNameWithoutExtension(finalName),
+            pendingSaveFileName = null,
+            pendingSaveBytes = null,
+            isSaveDialogVisible = false,
+            lastSavedFileName = finalName,
+            statusNoticeMessage = if (current.language == "en") "Saved: $finalName" else "上書き保存しました: $finalName",
+            isDirty = false,
+            viewport = decorateWithCustomSizes(savedSnap.copy(title = finalName, isDirty = false)),
+            recentWorkbooks = preferencesRepository.getRecentWorkbooks()
+        )
+        saveCurrentWorkbookToSessionList()
+        true
+    } else {
+        onOpenSaveDialog(ext, prepareBytesImmediately = true)
+        _uiState.value = _uiState.value.copy(
+            statusNoticeMessage = if (current.language == "en") {
+                "Read-only file — choose a destination in Save As"
+            } else {
+                "元の場所へ上書きできないため「名前を付けて保存」を開きました"
+            }
+        )
+        false
+    }
+}
+
+/**
+ * [EN] Asynchronous non-blocking entry point for 1-tap `Save` (`Ctrl+S`), writing to `sourceUri` on `Dispatchers.IO`
+ *      or opening the `Save As` dialog when the workbook has no writable bound URI.
+ * [JA] UIスレッドをブロックせずに1タップ上書き保存（未保存・書込不可時は「名前を付けて保存」ダイアログ表示）を実行します。
+ */
+fun MasuSheetViewModel.onQuickSaveOrSaveAsAsync() {
+    val target = resolveDirectSaveTarget()
+    if (target == null) {
+        onTriggerSaveAsync()
+        return
+    }
+    val (targetUri, ext) = target
+    val current = _uiState.value
+    val finalName = MasuSheetConfig.sanitizeWorkbookFileName(current.workbookTitle, ext)
+    ensureDefaultSalesDashboardChartsMaterialized()
+    engineGateway.syncWorkbookObjects(current.sheetObjects)
+    val rawBytes: ByteArray? = when (ext) {
+        "csv", "tsv", "html" -> buildExportBytesForFormat(finalName, ext)
+        else -> engineGateway.saveWorkbookBytes(finalName)
+    }
+    if (rawBytes == null) {
+        _uiState.value = current.copy(
+            errorMessage = if (current.language == "en") {
+                "Native spreadsheet engine is unavailable for binary export ($finalName). Saved data was protected from overwrite."
+            } else {
+                "ネイティブ計算エンジンが未ロードのためバイナリ出力を中止し、既存ファイルの上書き破損を防止しました: $finalName"
+            }
+        )
+        return
+    }
+    val originWorkbookId = current.activeWorkbookId
+    val persistenceSession = if (ext in setOf("xlsx", "xlsm")) buildCurrentWorkbookPersistenceSession() else null
+    _uiState.value = current.copy(isLoading = true)
+    viewModelScope.launch {
+        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val finalBytes = if (persistenceSession != null) {
+                WorkbookXlsxObjectPersistence.embedIntoXlsxBytes(rawBytes, persistenceSession)
+            } else {
+                rawBytes
+            }
+            documentGateway.writeBytes(targetUri, finalBytes)
+        }
+        val latest = _uiState.value
+        if (ok) {
+            preferencesRepository.recordRecentWorkbook(finalName)
+            if (latest.activeWorkbookId != originWorkbookId) {
+                val updatedTabs = latest.openWorkbooks.map { wb ->
+                    if (wb.id == originWorkbookId) {
+                        wb.copy(
+                            title = finalName,
+                            sourceUri = targetUri,
+                            viewportSnapshot = wb.viewportSnapshot.copy(title = finalName, isDirty = false)
+                        )
+                    } else {
+                        wb
+                    }
+                }
+                _uiState.value = latest.copy(
+                    isLoading = false,
+                    openWorkbooks = updatedTabs,
+                    pendingSaveFileName = null,
+                    pendingSaveBytes = null,
+                    isSaveDialogVisible = false,
+                    lastSavedFileName = finalName,
+                    statusNoticeMessage = if (latest.language == "en") "Saved: $finalName" else "上書き保存しました: $finalName",
+                    recentWorkbooks = preferencesRepository.getRecentWorkbooks()
+                )
+                return@launch
+            }
+            currentActiveSourceUri = targetUri
+            val savedSnap = engineGateway.executeCommand("file.markSaved", "{\"title\":${JSONObject.quote(finalName)}}")
+            _uiState.value = latest.copy(
+                isLoading = false,
+                workbookTitle = finalName,
+                saveDialogBaseName = MasuSheetConfig.extractBaseNameWithoutExtension(finalName),
+                pendingSaveFileName = null,
+                pendingSaveBytes = null,
+                isSaveDialogVisible = false,
+                lastSavedFileName = finalName,
+                statusNoticeMessage = if (latest.language == "en") "Saved: $finalName" else "上書き保存しました: $finalName",
+                isDirty = false,
+                viewport = decorateWithCustomSizes(savedSnap.copy(title = finalName, isDirty = false)),
+                recentWorkbooks = preferencesRepository.getRecentWorkbooks()
+            )
+            saveCurrentWorkbookToSessionList()
+        } else {
+            _uiState.value = latest.copy(isLoading = false)
+            onOpenSaveDialogAsync(ext)
+            _uiState.value = _uiState.value.copy(
+                statusNoticeMessage = if (latest.language == "en") {
+                    "Read-only file — choose a destination in Save As"
+                } else {
+                    "元の場所へ上書きできないため「名前を付けて保存」を開きました"
+                }
+            )
+        }
+    }
+}
+
+/**
  * [EN] Hides the Save / Export dialog while preserving workbook state.
  * [JA] 保存／エクスポートダイアログを閉じます。
  */

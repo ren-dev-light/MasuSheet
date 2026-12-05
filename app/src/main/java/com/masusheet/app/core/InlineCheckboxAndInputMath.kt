@@ -17,7 +17,8 @@ package com.masusheet.app.core
  */
 object InlineCheckboxHelper {
     private val uncheckedBoxes = setOf('□', '☐', '◻', '▫', '⬜')
-    private val checkedBoxes = setOf('☑', '☒', '■')
+    // Exclude '■' (U+25A0 Black Square) so Japanese Excel section bullets (e.g. "■保存データに関する注意点■") are not treated as checkboxes.
+    private val checkedBoxes = setOf('☑', '☒')
 
     fun isUncheckedBox(ch: Char): Boolean = ch in uncheckedBoxes
 

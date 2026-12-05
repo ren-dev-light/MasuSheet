@@ -79,6 +79,22 @@ data class NativeSheetObject(
     val yAxisMin: Float? = null,
     val yAxisMax: Float? = null
 ) {
+    /**
+     * [EN] `true` when this floating object represents an interactive Excel Form Control Check Box.
+     * [JA] Excel のフォームコントロール（チェックボックス）を表すフローティングオブジェクトである場合 `true`。
+     */
+    val isFormControlCheckbox: Boolean
+        get() = kind == SheetObjectKind.SHAPE &&
+            (subType.equals("checkbox_checked", ignoreCase = true) ||
+                subType.equals("checkbox_unchecked", ignoreCase = true))
+
+    /**
+     * [EN] `true` when this Form Control Check Box is currently checked (`[✓]`).
+     * [JA] このフォームコントロール（チェックボックス）がチェックON（`[✓]`）状態である場合 `true`。
+     */
+    val isFormControlChecked: Boolean
+        get() = subType.equals("checkbox_checked", ignoreCase = true)
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is NativeSheetObject) return false

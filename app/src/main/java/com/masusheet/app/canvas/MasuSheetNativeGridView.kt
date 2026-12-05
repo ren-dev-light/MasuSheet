@@ -126,6 +126,7 @@ class MasuSheetNativeGridView(
     internal var objectStartWPts: Float = 0f
     internal var objectStartHPts: Float = 0f
     internal var multiDragStartPositions: Map<String, Pair<Float, Float>> = emptyMap()
+    internal var pendingFormCheckboxToggleId: String? = null
     internal var lastObjectClickId: String? = null
     internal var lastObjectClickTimeMs: Long = 0L
 
@@ -327,6 +328,7 @@ class MasuSheetNativeGridView(
                     isDraggingRangeSelection = false
                     pendingTouchTapSelect = false
                     pendingDoubleTapOpenEditor = false
+                    pendingFormCheckboxToggleId = null
                     draggingObjectId = null
                     activeObjectResizePart = null
                     isRotatingObject = false
@@ -1405,6 +1407,11 @@ class MasuSheetNativeGridView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
         handleTouchInput(event) ?: super.onTouchEvent(event)
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (container.isEditingInCell) {

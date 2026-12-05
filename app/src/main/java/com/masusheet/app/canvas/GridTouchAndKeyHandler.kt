@@ -27,6 +27,7 @@ import com.masusheet.app.viewmodel.onRotateSheetObject
 import com.masusheet.app.viewmodel.onSelectChartSubElement
 import com.masusheet.app.viewmodel.onSelectSheetObject
 import com.masusheet.app.viewmodel.onSetZoomPercent
+import com.masusheet.app.viewmodel.onToggleFormCheckboxObject
 import com.masusheet.app.viewmodel.onUnhideColumnsAround
 import com.masusheet.app.viewmodel.onUnhideRowsAround
 import kotlin.math.PI
@@ -163,6 +164,7 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
             isDraggingFormulaPointRow = false
             pendingTouchTapSelect = false
             pendingDoubleTapOpenEditor = false
+            pendingFormCheckboxToggleId = null
             draggingObjectId = null
             activeObjectResizePart = null
             isRotatingObject = false
@@ -465,6 +467,20 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                     lastObjectClickId = hitObj.id
                     lastObjectClickTimeMs = now
 
+                    // [EN] Single- or rapid-repeated click/tap on an unselected Excel Form Control Check Box toggles it cleanly on ACTION_UP
+                    //      without switching ribbons, showing 8 resize handles, or opening the text editor (edit label via context menu or F2).
+                    // [JA] 未選択状態のフォームコントロール（チェックボックス）へのタップや素早い連続クリックでは、ハンドル枠やテキスト編集を出さず即ON/OFF反転します。
+                    if (hitObj.isFormControlCheckbox &&
+                        hitObj.id !in selectedObjectIds &&
+                        !isResizeHandle &&
+                        !isRotHandle &&
+                        !isShiftHeld
+                    ) {
+                        pendingFormCheckboxToggleId = hitObj.id
+                        invalidate()
+                        return true
+                    }
+
                     if (isShiftHeld && !isResizeHandle && !isRotHandle) {
                         viewModel.onSelectSheetObject(hitObj.id, appendToggle = true)
                     } else if (hitObj.kind == SheetObjectKind.CHART && !isResizeHandle && !isRotHandle && selectedObjectIds.size <= 1) {
@@ -481,7 +497,12 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                         return true
                     }
 
-                    if (isDoubleObjClick && !isResizeHandle && !isRotHandle && hitObj.kind != SheetObjectKind.IMAGE) {
+                    if (isDoubleObjClick &&
+                        !isResizeHandle &&
+                        !isRotHandle &&
+                        hitObj.kind != SheetObjectKind.IMAGE &&
+                        !hitObj.isFormControlCheckbox
+                    ) {
                         // Open direct in-place editor on the canvas right over the double-clicked shape/chart element!
                         if (hitObj.kind == SheetObjectKind.CHART) {
                             val chartTarget = resolveChartSubElementAt(hitObj, event.x, event.y)
@@ -601,9 +622,10 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                 }
 
                 // Single-click on an inline checkbox toggles it immediately
-                val clickedBoxIdx = resolveClickedCheckboxIndex(anchorR, anchorC, event.x)
+                val clickedBoxIdx = resolveClickedCheckboxIndex(anchorR, anchorC, event.x, event.y)
                 if (clickedBoxIdx != null) {
                     pendingDoubleTapOpenEditor = false
+                    performClick()
                     viewModel.onToggleCellCheckbox(anchorR, anchorC, clickedBoxIdx)
                     container.bindState(viewModel.uiState.value)
                     container.notifySelectedCellChanged()
@@ -701,6 +723,7 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                 isDraggingFormulaPointRow = false
                 pendingTouchTapSelect = false
                 pendingDoubleTapOpenEditor = false
+                pendingFormCheckboxToggleId = null
                 val span = hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
                 initialTwoFingerSpanPx = span
                 lastTwoFingerSpanPx = span
@@ -1233,6 +1256,22 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                 invalidate()
                 return true
             }
+            val pendingCbId = pendingFormCheckboxToggleId
+            if (pendingCbId != null) {
+                pendingFormCheckboxToggleId = null
+                if (event.actionMasked == MotionEvent.ACTION_UP &&
+                    !hasMovedSinceDown &&
+                    !container.isContextMenuVisible
+                ) {
+                    performClick()
+                    viewModel.onToggleFormCheckboxObject(pendingCbId)
+                    container.bindState(viewModel.uiState.value)
+                    invalidate()
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    return true
+                }
+            }
             val activeObjId = draggingObjectId
             if (activeObjId != null) {
                 val updated = sheetObjects.firstOrNull { it.id == activeObjId }
@@ -1248,7 +1287,15 @@ internal fun MasuSheetNativeGridView.handleTouchInput(event: MotionEvent): Boole
                 isRotatingObject = false
                 multiDragStartPositions = emptyMap()
                 if (updated != null) {
-                    if (wasRotating) {
+                    if (!hasMovedSinceDown &&
+                        !wasRotating &&
+                        wasResizePart == null &&
+                        updated.isFormControlCheckbox &&
+                        event.actionMasked == MotionEvent.ACTION_UP &&
+                        !container.isContextMenuVisible
+                    ) {
+                        viewModel.onToggleFormCheckboxObject(activeObjId)
+                    } else if (wasRotating) {
                         viewModel.onRotateSheetObject(activeObjId, updated.rotationDeg)
                     } else if (wasMultiMove) {
                         val updatedMap = sheetObjects

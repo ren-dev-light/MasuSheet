@@ -28,6 +28,8 @@ object SpreadsheetI18n {
         // Top Bar & Common Buttons
         "📂 開く" to "📂 Open",
         "💾 ファイル保存" to "💾 Save File",
+        "💾 上書き保存" to "💾 Save",
+        "📥 名前を付けて保存" to "📥 Save As",
         "📄 PDF出力" to "📄 Export PDF",
         "↶ 元に戻す" to "↶ Undo",
         "↷ やり直し" to "↷ Redo",
@@ -56,7 +58,9 @@ object SpreadsheetI18n {
         // File Tab
         "📄 新規空白ブック" to "📄 New Blank Workbook",
         "📂 ファイルを開く (.xlsx/.csv/.ods)" to "📂 Open File (.xlsx/.csv/.ods)",
+        "💾 上書き保存 (Ctrl+S)" to "💾 Save (Ctrl+S)",
         "💾 名前を付けて保存 (拡張子選択・既存名反映)" to "💾 Save As (Choose Format & Folder)",
+        "📥 名前を付けて保存 (拡張子選択・既存名反映)" to "📥 Save As (Choose Format & Folder)",
         "📄 PDFとして出力 (.pdf)" to "📄 Export as PDF (.pdf)",
         "📊 XLSXエクスポート" to "📊 Export XLSX",
         "📋 CSVエクスポート" to "📋 Export CSV",
@@ -763,6 +767,20 @@ object SpreadsheetI18n {
                 "Row " + text.removePrefix("行 ").removeSuffix(" メニュー") + " Menu"
             text.startsWith("セル ") && text.endsWith(" メニュー") ->
                 "Cell " + text.removePrefix("セル ").removeSuffix(" メニュー") + " Menu"
+            text.startsWith("💾 上書き保存しました: ") ->
+                "💾 Saved: " + text.removePrefix("💾 上書き保存しました: ")
+            text.startsWith("💾 保存しました: ") ->
+                "💾 Saved: " + text.removePrefix("💾 保存しました: ")
+            text.startsWith("☑ チェックボックス") && text.endsWith("をONにしました") ->
+                text.replace("☑ チェックボックス", "☑ Checked")
+                    .replace("「", " '")
+                    .replace("」", "'")
+                    .removeSuffix("をONにしました")
+            text.startsWith("☐ チェックボックス") && text.endsWith("をOFFにしました") ->
+                text.replace("☐ チェックボックス", "☐ Unchecked")
+                    .replace("「", " '")
+                    .replace("」", "'")
+                    .removeSuffix("をOFFにしました")
             text == "図形・グラフ・画像 メニュー" -> "Shape / Chart / Picture Menu"
             else -> text
         }

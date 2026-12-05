@@ -29,6 +29,18 @@ internal fun MasuSheetViewModel.dispatchCommand(commandId: String, paramsJson: S
         onCreateNewBlankWorkbookSession()
         return
     }
+    if (commandId == "file.save") {
+        onQuickSaveOrSaveAs()
+        return
+    }
+    if (commandId == "file.saveAs") {
+        onTriggerSave()
+        return
+    }
+    if (commandId == "file.exportPdf") {
+        onTriggerExportPdf()
+        return
+    }
     if (commandId == "app.aboutLicenses") {
         onOpenLicensesDialog(true)
         return
@@ -83,6 +95,9 @@ internal fun MasuSheetViewModel.dispatchCommand(commandId: String, paramsJson: S
             return
         }
         val snap = engineGateway.executeCommand("edit.undo", "{}")
+        if (!snap.isDirty && customOverlayUndoStack.isEmpty()) {
+            _uiState.value = _uiState.value.copy(isDirty = false)
+        }
         applyViewportSnapshot(snap)
         return
     }

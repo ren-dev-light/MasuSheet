@@ -237,6 +237,44 @@ fun MasuSheetViewModel.onInsertShape(
 }
 
 /**
+ * [EN] Toggles an Excel Form Control Check Box (`checkbox_unchecked` ⇄ `checkbox_checked`) with full Undo/Redo support.
+ * [JA] Excel のフォームコントロール（チェックボックス）のON/OFF状態を1タップで反転し、Undo履歴および未保存状態へ反映します。
+ */
+fun MasuSheetViewModel.onToggleFormCheckboxObject(objectId: String): Boolean {
+    val cur = _uiState.value
+    val target = cur.sheetObjects.firstOrNull { it.id == objectId && it.isFormControlCheckbox } ?: return false
+    pushCustomOverlayUndoSnapshot(captureCustomOverlaySnapshot(engineStepsCount = 0))
+    val nextChecked = !target.isFormControlChecked
+    val nextSubType = if (nextChecked) "checkbox_checked" else "checkbox_unchecked"
+    val updated = cur.sheetObjects.map { obj ->
+        if (obj.id == objectId) obj.copy(subType = nextSubType) else obj
+    }
+    sizeRevisionBump++
+    val isEn = cur.language == "en"
+    val labelPreview = target.title.trim().take(24)
+    val notice = if (isEn) {
+        if (labelPreview.isNotEmpty()) {
+            "Checkbox '$labelPreview': ${if (nextChecked) "Checked ✓" else "Unchecked"}"
+        } else {
+            "Checkbox: ${if (nextChecked) "Checked ✓" else "Unchecked"}"
+        }
+    } else {
+        if (labelPreview.isNotEmpty()) {
+            "チェックボックス「$labelPreview」を ${if (nextChecked) "ON (✓)" else "OFF"} にしました"
+        } else {
+            "チェックボックスを ${if (nextChecked) "ON (✓)" else "OFF"} にしました"
+        }
+    }
+    _uiState.value = cur.copy(
+        isDirty = true,
+        sheetObjects = updated,
+        statusNoticeMessage = notice,
+        viewport = decorateWithCustomSizes(cur.viewport)
+    )
+    return true
+}
+
+/**
  * [EN] Inserts an editable floating text box near the active cell initialized with `initialText`.
  * [JA] アクティブセル近傍に `initialText` を持つフローティングテキストボックスを挿入します。
  */

@@ -584,6 +584,8 @@ pub enum ShapeKind {
     Line,
     Arrow,
     TextBox,
+    /// Legacy Excel Form Control Check Box (`Check Box N` / `<x:ClientData ObjectType="Checkbox">`).
+    CheckBox,
     /// An icon from GridCraft's own icon set; `Shape::text` holds the icon name.
     Icon,
     /// A freehand ink stroke; `Shape::text` holds the points as `x,y;x,y;…` relative to the
@@ -645,6 +647,11 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// Checked state when `Shape::kind == ShapeKind::CheckBox`.
+    pub checked: bool,
+    /// Optional legacy Form Control `shapeId` (`_x0000_s1025` -> `1025`) for syncing preserved `ctrlProps` / `vmlDrawing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_shape_id: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

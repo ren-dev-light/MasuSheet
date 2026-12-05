@@ -263,9 +263,9 @@ internal fun MasuSheetNativeGridView.renderStaticQuadrant(
     }
 
     // Helper to draw foreground content (borders, sparkline, text, filter badge) for an anchor cell
-    fun drawAnchorForeground(r: Int, c: Int) {
+    fun drawAnchorForeground(r: Int, c: Int, allowLeftOverflowSource: Boolean = false) {
         val rect = computeQuadrantCellRect(snap, r, c, effScrollX, effScrollY)
-        if (rect.right < clipLeft || rect.bottom < clipTop || rect.left > clipRight || rect.top > clipBottom) return
+        if ((!allowLeftOverflowSource && rect.right < clipLeft) || rect.bottom < clipTop || rect.left > clipRight || rect.top > clipBottom) return
 
         val userSparkline = snap.sparklines.firstOrNull { it.row == r && it.col == c }
         if (userSparkline != null) {
@@ -305,11 +305,21 @@ internal fun MasuSheetNativeGridView.renderStaticQuadrant(
                 }
             }
 
-            drawCellBorders(canvas, rect, cell)
+            if (!allowLeftOverflowSource) {
+                drawCellBorders(canvas, rect, cell)
+            }
 
             val visibleText = if (showFormulas && cell.editText.isNotEmpty()) cell.editText else cell.displayText
             if (visibleText.isNotEmpty()) {
-                drawCellContent(canvas, rect, cell, defaultTextCol)
+                drawCellContent(
+                    canvas = canvas,
+                    rect = rect,
+                    cell = cell,
+                    defaultTextCol = defaultTextCol,
+                    effScrollX = effScrollX.toFloat(),
+                    quadrantClipLeft = clipLeft,
+                    quadrantClipRight = clipRight
+                )
             }
 
             if (isSalesDashboard && r in 4..9 && c == 7) {
@@ -350,12 +360,26 @@ internal fun MasuSheetNativeGridView.renderStaticQuadrant(
         }
     }
 
-    // 2b. Draw off-screen-anchored merges first, then in-range cells
+    // 2b. Draw off-screen-anchored merges first, then any off-screen-left unmerged text overflowing into this quadrant, then in-range cells
     for (m in offscreenAnchorMerges) {
         drawAnchorForeground(m.startRow, m.startCol)
     }
     for (r in qStartRow..qEndRow) {
         if (snap.rowHeights[r] < 1f) continue
+        if (qStartCol > freezeCols) {
+            val minScanCol = max(freezeCols, qStartCol - 36)
+            for (leftC in (qStartCol - 1) downTo minScanCol) {
+                if (snap.mergeAt(r, leftC) != null) break
+                val leftCell = snap.cellAt(r, leftC)
+                val leftText = if (leftCell == null) "" else if (showFormulas && leftCell.editText.isNotEmpty()) leftCell.editText else leftCell.displayText
+                if (leftText.isNotEmpty()) {
+                    if (leftCell != null && !leftCell.isWrap && !leftText.contains('\n') && leftCell.hAlign == 0) {
+                        drawAnchorForeground(r, leftC, allowLeftOverflowSource = true)
+                    }
+                    break
+                }
+            }
+        }
         for (c in qStartCol..qEndCol) {
             val merge = snap.mergeAt(r, c)
             if (merge != null && (merge.startRow != r || merge.startCol != c)) {
@@ -714,10 +738,64 @@ fun MasuSheetNativeGridView.wrapTextIntoLines(text: String, maxWidthPx: Float, p
 }
 
 /**
- * [EN] Draws a cell's formatted text (or raw formula when `showFormulas` is active), inline checkboxes, alignment, font style, and validation `[▾]` indicator inside `rect`.
- * [JA] セルのテキスト（数式表示モード時は生数式）、セル内チェックボックス、文字揃え、太字／斜体／取消線、入力規則バッジを `rect` 内に描画します。
+ * [EN] Computes the rightward horizontal overflow limit and empty-cell gridline mask spans for an
+ *      unmerged, non-wrapped, left-aligned (`hAlign == 0`) single-line cell, matching Microsoft Excel.
+ * [JA] 未結合・折り返しなし・左揃え（標準配置）の1行セルについて、右隣の連続する空セルへのテキストはみ出し上限X座標と
+ *      目盛線マスク領域を算出します（値入りセル・結合セル・縦罫線で自動停止）。
  */
-internal fun MasuSheetNativeGridView.drawCellContent(canvas: Canvas, rect: RectF, cell: NativeCellModel, defaultTextCol: Int) {
+internal fun MasuSheetNativeGridView.computeRightwardTextOverflow(
+    snap: NativeViewportSnapshot,
+    cell: NativeCellModel,
+    baseRightPx: Float,
+    effScrollX: Float,
+    maxRightPx: Float
+): Pair<Float, List<Pair<Float, Float>>> {
+    if (cell.borderRight != 0 || snap.mergeAt(cell.row, cell.col) != null) {
+        return baseRightPx to emptyList()
+    }
+    var overflowRight = baseRightPx
+    val maskSpans = ArrayList<Pair<Float, Float>>()
+    val maxScanCol = min(snap.colWidths.size - 1, cell.col + 40)
+    for (nextC in (cell.col + 1)..maxScanCol) {
+        if (snap.mergeAt(cell.row, nextC) != null) break
+        val nextCell = snap.cellAt(cell.row, nextC)
+        val nextVisible = if (nextCell == null) {
+            ""
+        } else if (showFormulas && nextCell.editText.isNotEmpty()) {
+            nextCell.editText
+        } else {
+            nextCell.displayText
+        }
+        if (nextVisible.isNotEmpty()) break
+        if (nextCell != null && nextCell.borderLeft != 0) break
+        if (snap.colWidths[nextC] < 1f) {
+            if (nextCell != null && nextCell.borderRight != 0) break
+            continue
+        }
+        val colLeftPx = rowHeaderWidthPx + ptToPx(snap.colOffsets[nextC]) - effScrollX
+        val colRightPx = rowHeaderWidthPx + ptToPx(snap.colOffsets[nextC + 1]) - effScrollX
+        if (nextCell == null || nextCell.bgColor == 0) {
+            maskSpans.add(colLeftPx to min(colRightPx, maxRightPx))
+        }
+        overflowRight = min(colRightPx, maxRightPx)
+        if (colRightPx >= maxRightPx || (nextCell != null && nextCell.borderRight != 0)) break
+    }
+    return overflowRight to maskSpans
+}
+
+/**
+ * [EN] Draws a cell's formatted text (or raw formula when `showFormulas` is active), inline checkboxes, alignment, font style, and validation `[▾]` indicator inside `rect` (or across empty right neighbor cells when overflowing).
+ * [JA] セルのテキスト（数式表示モード時は生数式）、セル内チェックボックス、文字揃え、太字／斜体／取消線、および空セルへの右方向はみ出しテキストを描画します。
+ */
+internal fun MasuSheetNativeGridView.drawCellContent(
+    canvas: Canvas,
+    rect: RectF,
+    cell: NativeCellModel,
+    defaultTextCol: Int,
+    effScrollX: Float = scrollXPx.toFloat(),
+    quadrantClipLeft: Float = rowHeaderWidthPx,
+    quadrantClipRight: Float = width.toFloat()
+) {
     val text = if (showFormulas && cell.editText.isNotEmpty()) cell.editText else cell.displayText
     val sheetBg = if (isDarkTheme) 0xFF14181D.toInt() else 0xFFFFFFFF.toInt()
     val fgColor = resolveCellTextColorForTheme(
@@ -748,10 +826,9 @@ internal fun MasuSheetNativeGridView.drawCellContent(canvas: Canvas, rect: RectF
     }
     val fm = textPaint.fontMetrics
 
-    val save = canvas.save()
-    canvas.clipRect(rect.left + 1f, rect.top + 1f, rect.right - 1f, rect.bottom - 1f)
-
     if (cell.isWrap || text.contains('\n')) {
+        val save = canvas.save()
+        canvas.clipRect(max(rect.left + 1f, quadrantClipLeft), rect.top + 1f, rect.right - 1f, rect.bottom - 1f)
         val availWidthPx = (rect.width() - padX - rightPadX).coerceAtLeast(10f)
         val lines = wrapTextIntoLines(text, availWidthPx, textPaint)
         val lineHeightPx = (fm.descent - fm.ascent + 2f * density).coerceAtLeast(11f * density)
@@ -776,6 +853,7 @@ internal fun MasuSheetNativeGridView.drawCellContent(canvas: Canvas, rect: RectF
                 canvas.drawText(line, drawX, lineBaseline, textPaint)
             }
         }
+        canvas.restoreToCount(save)
     } else {
         val textCenterOffset = (fm.descent + fm.ascent) * 0.5f
         val baselineY = when (cell.vAlign) {
@@ -784,22 +862,123 @@ internal fun MasuSheetNativeGridView.drawCellContent(canvas: Canvas, rect: RectF
             else -> rect.centerY() - textCenterOffset
         }
 
-        if (InlineCheckboxHelper.containsCheckbox(text)) {
-            drawInteractiveCheckboxLine(canvas, rect, text, baselineY, padX)
+        val hasInlineCb = InlineCheckboxHelper.containsCheckbox(text)
+        val measuredSingleW = if (hasInlineCb) {
+            measureInlineCheckboxLineWidth(text)
         } else {
-            val measuredW = textPaint.measureText(text)
-            val drawX = when (cell.hAlign) {
-                1 -> rect.left + ((rect.width() - rightPadX + padX - measuredW) * 0.5f).coerceAtLeast(padX)
-                2 -> (rect.right - rightPadX - measuredW).coerceAtLeast(rect.left + padX)
-                else -> rect.left + padX
+            textPaint.measureText(text)
+        }
+
+        var clipRightBound = rect.right - 1f
+        if (cell.hAlign == 0 &&
+            currentViewport.mergeAt(cell.row, cell.col) == null &&
+            measuredSingleW > (rect.width() - padX - rightPadX)
+        ) {
+            val (overflowRightPx, maskSpans) = computeRightwardTextOverflow(
+                snap = currentViewport,
+                cell = cell,
+                baseRightPx = rect.right,
+                effScrollX = effScrollX,
+                maxRightPx = quadrantClipRight
+            )
+            if (overflowRightPx > rect.right) {
+                clipRightBound = overflowRightPx - 1f
+                if (showGridlines && maskSpans.isNotEmpty()) {
+                    val textCoverEnd = min(rect.left + padX + measuredSingleW + 4f * density, clipRightBound)
+                    if (textCoverEnd > quadrantClipLeft) {
+                        bgPaint.color = sheetBg
+                        // Also mask the anchor cell's own right gridline if it has no explicit right border or bg fill
+                        if (cell.bgColor == 0 && rect.right - 1.5f < textCoverEnd) {
+                            canvas.drawRect(
+                                max(rect.right - 1.5f, quadrantClipLeft),
+                                rect.top + 1f,
+                                min(rect.right + 1.5f, textCoverEnd),
+                                rect.bottom - 1f,
+                                bgPaint
+                            )
+                        }
+                        for ((spanL, spanR) in maskSpans) {
+                            if (spanL >= textCoverEnd) break
+                            val ml = max(spanL - 1f, quadrantClipLeft)
+                            val mr = min(spanR, textCoverEnd)
+                            if (mr > ml) {
+                                canvas.drawRect(ml, rect.top + 1f, mr, rect.bottom - 1f, bgPaint)
+                            }
+                        }
+                    }
+                }
             }
-            canvas.drawText(text, drawX, baselineY, textPaint)
+        }
+
+        if (clipRightBound >= quadrantClipLeft) {
+            val save = canvas.save()
+            canvas.clipRect(max(rect.left + 1f, quadrantClipLeft), rect.top + 1f, clipRightBound, rect.bottom - 1f)
+            if (hasInlineCb) {
+                drawInteractiveCheckboxLine(canvas, rect, text, baselineY, padX)
+            } else {
+                val drawX = when (cell.hAlign) {
+                    1 -> rect.left + ((rect.width() - rightPadX + padX - measuredWOrSingle(measuredSingleW)) * 0.5f).coerceAtLeast(padX)
+                    2 -> (rect.right - rightPadX - measuredSingleW).coerceAtLeast(rect.left + padX)
+                    else -> rect.left + padX
+                }
+                canvas.drawText(text, drawX, baselineY, textPaint)
+            }
+            canvas.restoreToCount(save)
         }
     }
 
     textPaint.isUnderlineText = false
     textPaint.isStrikeThruText = false
-    canvas.restoreToCount(save)
+}
+
+private fun measuredWOrSingle(w: Float): Float = w
+
+internal fun MasuSheetNativeGridView.measureInlineCheckboxLineWidth(text: String): Float {
+    val boxSize = (13.5f * density * zoomScale).coerceIn(11f * density, 22f * density)
+    var totalW = 0f
+    val sb = StringBuilder()
+    for (ch in text) {
+        if (InlineCheckboxHelper.isCheckboxChar(ch)) {
+            if (sb.isNotEmpty()) {
+                totalW += textPaint.measureText(sb.toString())
+                sb.setLength(0)
+            }
+            totalW += boxSize + 4f * density
+        } else {
+            sb.append(ch)
+        }
+    }
+    if (sb.isNotEmpty()) {
+        totalW += textPaint.measureText(sb.toString())
+    }
+    return totalW
+}
+
+/**
+ * [EN] Computes `(effectiveText, startX, boxSize)` for an inline-checkbox line so standalone checkboxes
+ *      with leading spaces (e.g. `"  □"` in narrow merged cells like `G30:G32`) center cleanly without clipping.
+ * [JA] 狭幅セル内の単独チェックボックス（`"  □"` など）が右端で途切れず中央に収まるよう、描画テキスト・開始X座標・ボックス寸法を計算します。
+ */
+internal fun MasuSheetNativeGridView.computeInlineCheckboxLineLayout(
+    rect: RectF,
+    text: String,
+    padX: Float
+): Triple<String, Float, Float> {
+    val trimmed = text.trim()
+    val stdBoxSize = (13.5f * density * zoomScale).coerceIn(11f * density, 22f * density)
+    if (trimmed.length == 1 && InlineCheckboxHelper.isCheckboxChar(trimmed[0])) {
+        val fittedBox = min(stdBoxSize, (rect.width() - 4f * density).coerceAtLeast(8f * density))
+        val centeredLeft = rect.left + ((rect.width() - fittedBox) * 0.5f).coerceAtLeast(1.5f * density)
+        return Triple(trimmed, centeredLeft, fittedBox)
+    }
+    if (text.firstOrNull()?.isWhitespace() == true) {
+        val rawW = measureInlineCheckboxLineWidth(text)
+        if (padX + rawW > rect.width() - 2f * density) {
+            val trimmedStart = text.trimStart()
+            return Triple(trimmedStart, rect.left + min(padX, 2.5f * density), stdBoxSize)
+        }
+    }
+    return Triple(text, rect.left + padX, stdBoxSize)
 }
 
 /**
@@ -813,12 +992,12 @@ internal fun MasuSheetNativeGridView.drawInteractiveCheckboxLine(
     baselineY: Float,
     padX: Float
 ) {
-    var curX = rect.left + padX
-    val boxSize = (13.5f * density * zoomScale).coerceIn(11f * density, 22f * density)
+    val (effectiveText, startX, boxSize) = computeInlineCheckboxLineLayout(rect, text, padX)
+    var curX = startX
     val fm = textPaint.fontMetrics
     val lineCenterY = baselineY + (fm.ascent + fm.descent) * 0.5f
     val boxTop = lineCenterY - boxSize * 0.5f
-    val cornerR = 3f * density
+    val cornerR = min(3f * density, boxSize * 0.24f)
     val sb = StringBuilder()
 
     fun flushRun() {
@@ -830,7 +1009,7 @@ internal fun MasuSheetNativeGridView.drawInteractiveCheckboxLine(
         }
     }
 
-    for (ch in text) {
+    for (ch in effectiveText) {
         if (InlineCheckboxHelper.isCheckboxChar(ch)) {
             flushRun()
             val checked = InlineCheckboxHelper.isCheckedBox(ch)
@@ -867,10 +1046,16 @@ internal fun MasuSheetNativeGridView.drawInteractiveCheckboxLine(
 }
 
 /**
- * [EN] Hit-tests which 0-based `☐` / `☑` checkbox glyph inside `(row, col)` lies under `screenX`, or returns `null` if the tap missed.
- * [JA] セル `(row, col)` 内の複数チェックボックスのうち、画面X座標 `screenX` でタップされたチェックボックスの0始まり番号を返します。
+ * [EN] Hit-tests which 0-based `☐` / `☑` checkbox glyph inside `(row, col)` lies under `(screenX, screenY)`, or returns `null` if the tap missed.
+ *      Supports both single-line cells and multi-line (`\n` / `isWrap`) cells accurately.
+ * [JA] セル `(row, col)` 内の複数チェックボックス（1行および改行・折り返し複数行対応）のうち、`(screenX, screenY)` でタップされたチェックボックスの0始まり番号を返します。
  */
-internal fun MasuSheetNativeGridView.resolveClickedCheckboxIndex(row: Int, col: Int, screenX: Float): Int? {
+internal fun MasuSheetNativeGridView.resolveClickedCheckboxIndex(
+    row: Int,
+    col: Int,
+    screenX: Float,
+    screenY: Float = Float.NaN
+): Int? {
     val snap = currentViewport
     val (anchorR, anchorC) = snap.resolveAnchorCell(row, col)
     val cell = snap.cellAt(anchorR, anchorC) ?: return null
@@ -879,33 +1064,71 @@ internal fun MasuSheetNativeGridView.resolveClickedCheckboxIndex(row: Int, col: 
 
     val rect = getCellScreenRect(anchorR, anchorC)
     textPaint.textSize = (cell.fontSize.coerceIn(8f, 28f)) * density * zoomScale
-    val boxSize = (13.5f * density * zoomScale).coerceIn(11f * density, 22f * density)
-    var curX = rect.left + 5f * density
-    var boxIdx = 0
-    val hitRanges = mutableListOf<Triple<Float, Float, Int>>()
-    val sb = StringBuilder()
+    val styleBits = when {
+        cell.isBold && cell.isItalic -> Typeface.BOLD_ITALIC
+        cell.isBold -> Typeface.BOLD
+        cell.isItalic -> Typeface.ITALIC
+        else -> Typeface.NORMAL
+    }
+    textPaint.typeface = Typeface.create(Typeface.DEFAULT, styleBits)
+    val padX = 5f * density
 
-    for (ch in text) {
-        if (InlineCheckboxHelper.isCheckboxChar(ch)) {
-            if (sb.isNotEmpty()) {
-                curX += textPaint.measureText(sb.toString())
-                sb.setLength(0)
+    fun hitTestLine(lineText: String, indexOffset: Int): Int? {
+        if (!InlineCheckboxHelper.containsCheckbox(lineText)) return null
+        val (effectiveText, startX, boxSize) = computeInlineCheckboxLineLayout(rect, lineText, padX)
+        if (effectiveText.length == 1 && InlineCheckboxHelper.isCheckboxChar(effectiveText[0])) {
+            return if (screenX in (rect.left - 2f * density)..(rect.right + 2f * density)) indexOffset else null
+        }
+        var curX = startX
+        var boxIdx = indexOffset
+        val sb = StringBuilder()
+        for (ch in effectiveText) {
+            if (InlineCheckboxHelper.isCheckboxChar(ch)) {
+                if (sb.isNotEmpty()) {
+                    curX += textPaint.measureText(sb.toString())
+                    sb.setLength(0)
+                }
+                val hitStartX = curX - 6f * density
+                val hitEndX = curX + boxSize + 8f * density
+                if (screenX in hitStartX..hitEndX) {
+                    return boxIdx
+                }
+                curX += boxSize + 4f * density
+                boxIdx++
+            } else {
+                sb.append(ch)
             }
-            val startX = curX - 6f * density
-            val endX = curX + boxSize + 8f * density
-            hitRanges.add(Triple(startX, endX, boxIdx))
-            curX += boxSize + 4f * density
-            boxIdx++
+        }
+        return null
+    }
+
+    if ((cell.isWrap || text.contains('\n')) && screenY.isFinite()) {
+        val rightPadX = if (viewModel.isTableHeaderCell(snap, cell.row, cell.col)) {
+            padX + 16f * density * zoomScale
         } else {
-            sb.append(ch)
+            padX
+        }
+        val availWidthPx = (rect.width() - padX - rightPadX).coerceAtLeast(10f)
+        val lines = wrapTextIntoLines(text, availWidthPx, textPaint)
+        if (lines.size > 1) {
+            val fm = textPaint.fontMetrics
+            val lineHeightPx = (fm.descent - fm.ascent + 2f * density).coerceAtLeast(11f * density)
+            val totalBlockHeight = lines.size * lineHeightPx
+            val firstLineTopY = when (cell.vAlign) {
+                0 -> rect.top + 2.5f * density
+                2 -> (rect.bottom - totalBlockHeight - 2.5f * density).coerceAtLeast(rect.top + 2f * density)
+                else -> (rect.top + (rect.height() - totalBlockHeight) * 0.5f).coerceAtLeast(rect.top + 2f * density)
+            }
+            val clickedLineIdx = ((screenY - firstLineTopY) / lineHeightPx).toInt().coerceIn(0, lines.lastIndex)
+            var checkboxOffset = 0
+            for (i in 0 until clickedLineIdx) {
+                checkboxOffset += lines[i].count { InlineCheckboxHelper.isCheckboxChar(it) }
+            }
+            return hitTestLine(lines[clickedLineIdx], checkboxOffset)
         }
     }
-    for ((startX, endX, idx) in hitRanges) {
-        if (screenX in startX..endX) {
-            return idx
-        }
-    }
-    return null
+
+    return hitTestLine(text, 0)
 }
 
 /**

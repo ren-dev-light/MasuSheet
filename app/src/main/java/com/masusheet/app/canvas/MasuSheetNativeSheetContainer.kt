@@ -51,6 +51,8 @@ import com.masusheet.app.viewmodel.MasuSheetViewModel
 import com.masusheet.app.viewmodel.computeColumnAutoCompleteSuggestion
 import com.masusheet.app.viewmodel.onCopySelectedSheetObjectsAsCombinedImage
 import com.masusheet.app.viewmodel.onInsertImageBytes
+import com.masusheet.app.viewmodel.onQuickSaveOrSaveAsAsync
+import com.masusheet.app.viewmodel.onTriggerSaveAsync
 import com.masusheet.app.viewmodel.onUpdateChartCategoryLabel
 import com.masusheet.app.viewmodel.onUpdateChartDataValue
 import com.masusheet.app.viewmodel.onUpdateChartSeriesName
@@ -542,6 +544,21 @@ class MasuSheetNativeSheetContainer(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         val isCtrl = event.isCtrlPressed || event.isMetaPressed
+
+        if (isCtrl && keyCode == KeyEvent.KEYCODE_S) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (isEditingInCell) {
+                    commitAndCloseInCellEditor(0, 0)
+                }
+                if (event.isShiftPressed) {
+                    viewModel.onTriggerSaveAsync()
+                } else {
+                    viewModel.onQuickSaveOrSaveAsAsync()
+                }
+                bindState(viewModel.uiState.value)
+            }
+            return true
+        }
 
         if (isCtrl && !isEditingInCell) {
             when (keyCode) {

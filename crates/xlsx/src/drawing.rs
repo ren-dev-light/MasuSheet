@@ -121,10 +121,46 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+pub(crate) fn is_checkbox_shape_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("check box")
+        || lower.starts_with("checkbox")
+        || trimmed.starts_with("チェック ボックス")
+        || trimmed.starts_with("チェックボックス")
+}
+
+pub(crate) fn strip_checkbox_glyph_prefix(raw: &str) -> (Option<bool>, String) {
+    let trimmed_start = raw.trim_start_matches([' ', '\t']);
+    let mut chars = trimmed_start.chars();
+    match chars.next() {
+        Some('☑' | '☒') => {
+            let rest = chars.as_str().trim_start_matches([' ', '\u{3000}']);
+            (Some(true), if rest.trim().is_empty() { String::new() } else { rest.to_string() })
+        }
+        Some('□' | '☐') => {
+            let rest = chars.as_str().trim_start_matches([' ', '\u{3000}']);
+            (Some(false), if rest.trim().is_empty() { String::new() } else { rest.to_string() })
+        }
+        _ => (None, if raw.trim().is_empty() { String::new() } else { raw.to_string() }),
+    }
+}
+
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
     let Some(x) = cx.optional_xml(part)? else { return Ok(()) };
     let rels = cx.pkg.rels(part)?;
-    for (n, a) in x.children.iter().enumerate() {
+    let anchor_nodes: Vec<&El> = x
+        .children
+        .iter()
+        .flat_map(|el| {
+            if el.name == "AlternateContent" {
+                el.child("Choice").or_else(|| el.child("Fallback")).map(|c| c.children.iter().collect()).unwrap_or_default()
+            } else {
+                vec![el]
+            }
+        })
+        .collect();
+    for (n, a) in anchor_nodes.into_iter().enumerate() {
         let Some(anchor) = read_anchor(a, sheet) else { continue };
         let n = n + 1;
         // Objects in markup-compatibility blocks: the first choice (chartex frames), else the
@@ -206,30 +242,54 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
     }
+    let cnv = obj.path(&["nvSpPr", "cNvPr"]);
+    let shape_name = cnv.and_then(|c| c.attr("name")).unwrap_or("");
+    let is_cb = is_checkbox_shape_name(shape_name);
     let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
     let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
-    let kind = match prst {
-        _ if tx_box => ShapeKind::TextBox,
-        "roundRect" => ShapeKind::RoundedRectangle,
-        "ellipse" => ShapeKind::Ellipse,
-        "triangle" => ShapeKind::Triangle,
-        "line" | "straightConnector1" if arrow => ShapeKind::Arrow,
-        "line" | "straightConnector1" => ShapeKind::Line,
-        "rightArrow" => ShapeKind::Arrow,
-        _ => ShapeKind::Rectangle,
+    let kind = if is_cb {
+        ShapeKind::CheckBox
+    } else {
+        match prst {
+            _ if tx_box => ShapeKind::TextBox,
+            "roundRect" => ShapeKind::RoundedRectangle,
+            "ellipse" => ShapeKind::Ellipse,
+            "triangle" => ShapeKind::Triangle,
+            "line" | "straightConnector1" if arrow => ShapeKind::Arrow,
+            "line" | "straightConnector1" => ShapeKind::Line,
+            "rightArrow" => ShapeKind::Arrow,
+            _ => ShapeKind::Rectangle,
+        }
     };
-    let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
+    let fill = if sp.child("noFill").is_some() {
+        Color::Auto
+    } else {
+        sp.child("solidFill").and_then(dml_color).unwrap_or_default()
+    };
     let line = ln.and_then(|l| l.child("solidFill")).and_then(dml_color).unwrap_or_default();
-    let text = obj
+    let raw_text = obj
         .child("txBody")
         .map(|tb| {
             tb.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
         })
         .unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    let text = if is_cb {
+        let (glyph_checked, clean) = strip_checkbox_glyph_prefix(&raw_text);
+        format.checked = glyph_checked.unwrap_or(false);
+        format.control_shape_id = cnv.and_then(|c| c.attr_u32("id"));
+        format.no_line = ln.is_none_or(|l| l.child("noFill").is_some() || l.child("solidFill").is_none());
+        if clean.is_empty() {
+            cnv.and_then(|c| c.attr("descr")).map(str::trim).filter(|d| !d.is_empty()).unwrap_or("").to_string()
+        } else {
+            clean
+        }
+    } else {
+        format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+        raw_text
+    };
     Some(Shape { id: 0, kind, anchor, fill, line, text, format })
 }
 
@@ -320,13 +380,94 @@ pub enum Obj<'a> {
     Shape(&'a Shape),
 }
 
+fn alloc_next_unique_id(
+    next_id: &mut u32,
+    reserved: &std::collections::HashSet<u32>,
+    used: &mut std::collections::HashSet<u32>,
+) -> u32 {
+    while reserved.contains(next_id) || used.contains(next_id) {
+        *next_id = next_id.saturating_add(1);
+    }
+    let allocated = *next_id;
+    used.insert(allocated);
+    *next_id = next_id.saturating_add(1);
+    allocated
+}
+
+fn write_checkbox_shape_xml(
+    s: &mut String,
+    sh: &Shape,
+    theme: &Theme,
+    cb_id: u32,
+    disp_num: usize,
+    has_preserved_controls: bool,
+) {
+    let hidden_attr = if has_preserved_controls { " hidden=\"1\"" } else { "" };
+    let _ = write!(
+        s,
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr{hidden_attr} id=\"{cb_id}\" name=\"Check Box {disp_num}\"><a:extLst><a:ext uri=\"{{63B3BB69-23CF-44E3-9099-C40C66FF867C}}\"/></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+        xfrm(&sh.anchor, "a:xfrm")
+    );
+    if let Some(c) = srgb(&sh.fill, theme) {
+        let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
+    } else {
+        s.push_str("<a:noFill/>");
+    }
+    s.push_str("<a:ln><a:noFill/></a:ln></xdr:spPr>");
+    let exported_text = if has_preserved_controls {
+        sh.text.clone()
+    } else {
+        let glyph = if sh.format.checked { "☑" } else { "□" };
+        if sh.text.trim().is_empty() {
+            glyph.to_string()
+        } else {
+            format!("{glyph} {}", sh.text.trim_start())
+        }
+    };
+    if !exported_text.is_empty() {
+        let text_hex = match sh.fill.resolve(theme) {
+            Some([r, g, b]) if (299u32 * u32::from(r) + 587u32 * u32::from(g) + 114u32 * u32::from(b)) < 128_000 => "FFFFFF",
+            _ => "000000",
+        };
+        s.push_str("<xdr:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/>");
+        for line in exported_text.split('\n') {
+            let _ = write!(
+                s,
+                "<a:p><a:pPr algn=\"l\"/><a:r><a:rPr lang=\"ja-JP\" sz=\"900\"><a:solidFill><a:srgbClr val=\"{text_hex}\"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p>",
+                esc(line)
+            );
+        }
+        s.push_str("</xdr:txBody>");
+    }
+    s.push_str("</xdr:sp><xdr:clientData/>");
+}
+
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
+    let has_preserved_controls = sheet
+        .preserved
+        .as_deref()
+        .is_some_and(|p| p.elements.iter().any(|e| e.slot == "controls") && p.vml.is_some());
+    let mut reserved_cb_ids: std::collections::HashSet<u32> = objs
+        .iter()
+        .filter_map(|o| match o {
+            Obj::Shape(sh) if sh.kind == ShapeKind::CheckBox => sh.format.control_shape_id,
+            _ => None,
+        })
+        .collect();
+    let mut used_cnv_ids: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(objs.len() + 4);
+    let mut next_auto_id: u32 = 2;
+    let mut next_cb_fallback_id: u32 = 1025;
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\">",
     );
     for (i, o) in objs.iter().enumerate() {
-        let id = i + 2;
+        let disp_num = i + 1;
+        let id = if matches!(o, Obj::Shape(sh) if sh.kind == ShapeKind::CheckBox) {
+            0usize
+        } else {
+            alloc_next_unique_id(&mut next_auto_id, &reserved_cb_ids, &mut used_cnv_ids) as usize
+        };
         let close_tag;
         match o {
             Obj::Image(img, rid) => {
@@ -335,8 +476,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 s.push_str(&open);
                 let _ = write!(
                     s,
-                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
-                    id - 1,
+                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {disp_num}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
                     esc_attr(&img.alt),
                     xfrm(&img.anchor, "a:xfrm")
                 );
@@ -349,8 +489,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 let (prefix, ns) = crate::chartex::requires(ch.kind);
                 let _ = write!(
                     s,
-                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{prefix}=\"{ns}\" Requires=\"{prefix}\"><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chart xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"0\" name=\"\"/><xdr:cNvSpPr><a:spLocks noTextEdit=\"1\"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>This chart type can't be shown by this application.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>",
-                    id - 1,
+                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{prefix}=\"{ns}\" Requires=\"{prefix}\"><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {disp_num}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chart xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"0\" name=\"\"/><xdr:cNvSpPr><a:spLocks noTextEdit=\"1\"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>This chart type can't be shown by this application.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>",
                     xfrm(&ch.anchor, "xdr:xfrm"),
                     xfrm(&ch.anchor, "a:xfrm")
                 );
@@ -361,8 +500,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 s.push_str(&open);
                 let _ = write!(
                     s,
-                    "<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame>",
-                    id - 1,
+                    "<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {disp_num}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame>",
                     xfrm(&ch.anchor, "xdr:xfrm")
                 );
             }
@@ -376,6 +514,16 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     s.push_str(close_tag);
                     continue;
                 }
+                if sh.kind == ShapeKind::CheckBox {
+                    let cb_id = match sh.format.control_shape_id {
+                        Some(cid) if used_cnv_ids.insert(cid) => cid,
+                        _ => alloc_next_unique_id(&mut next_cb_fallback_id, &reserved_cb_ids, &mut used_cnv_ids),
+                    };
+                    reserved_cb_ids.insert(cb_id);
+                    write_checkbox_shape_xml(&mut s, sh, theme, cb_id, disp_num, has_preserved_controls);
+                    s.push_str(close_tag);
+                    continue;
+                }
                 let (prst, tx) = match sh.kind {
                     ShapeKind::Rectangle => ("rect", false),
                     ShapeKind::RoundedRectangle => ("roundRect", false),
@@ -383,12 +531,11 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     ShapeKind::Triangle => ("triangle", false),
                     ShapeKind::Line | ShapeKind::Arrow => ("line", false),
                     ShapeKind::TextBox => ("rect", true),
-                    ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
+                    ShapeKind::CheckBox | ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
                 };
                 let _ = write!(
                     s,
-                    "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
-                    id - 1,
+                    "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {disp_num}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
                     if tx { " txBox=\"1\"" } else { "" },
                     xfrm(&sh.anchor, "a:xfrm")
                 );

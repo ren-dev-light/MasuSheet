@@ -68,7 +68,7 @@ fun MasuSheetViewModel.saveCurrentWorkbookToSessionList(includeSerializedBytes: 
         sheetTabColors = HashMap(cur.sheetTabColors),
         cellComments = HashMap(cur.cellComments),
         cellHyperlinks = HashMap(cur.cellHyperlinks),
-        viewportSnapshot = cur.viewport
+        viewportSnapshot = cur.viewport.copy(isDirty = cur.isDirty)
     )
     val existingIdx = cur.openWorkbooks.indexOfFirst { it.id == cur.activeWorkbookId }
     val updatedList = if (existingIdx >= 0) {
@@ -182,6 +182,7 @@ fun MasuSheetViewModel.onSwitchOpenWorkbook(workbookId: String): Boolean {
     }
 
     val restoredViewport = decorateWithCustomSizes(liveSnap)
+    val restoredDirty = restoredViewport.isDirty || target.viewportSnapshot.isDirty
     val isEn = latestState.language == "en"
     _uiState.value = latestState.copy(
         activeWorkbookId = target.id,
@@ -189,6 +190,7 @@ fun MasuSheetViewModel.onSwitchOpenWorkbook(workbookId: String): Boolean {
         workbookTitle = target.title,
         saveDialogBaseName = MasuSheetConfig.extractBaseNameWithoutExtension(target.title),
         saveDialogExtension = MasuSheetConfig.extractExtensionOrDefault(target.title, "xlsx"),
+        isDirty = restoredDirty,
         sheetObjects = target.sheetObjects,
         selectedObjectId = null,
         selectedObjectIds = emptySet(),
@@ -347,7 +349,8 @@ fun MasuSheetViewModel.onLoadHandoffWorkbookSession(session: OpenWorkbookSession
             .copy(title = safeTitle, sessionId = sid)
     }
 
-    val decorated = decorateWithCustomSizes(snap.copy(title = safeTitle, isDirty = false))
+    val sessionDirty = session.viewportSnapshot.isDirty
+    val decorated = decorateWithCustomSizes(snap.copy(title = safeTitle, isDirty = sessionDirty))
     val isEn = _uiState.value.language == "en"
     _uiState.value = _uiState.value.copy(
         activeWorkbookId = "book_1",
@@ -356,7 +359,7 @@ fun MasuSheetViewModel.onLoadHandoffWorkbookSession(session: OpenWorkbookSession
         workbookTitle = safeTitle,
         saveDialogBaseName = MasuSheetConfig.extractBaseNameWithoutExtension(safeTitle),
         saveDialogExtension = MasuSheetConfig.extractExtensionOrDefault(safeTitle, "xlsx"),
-        isDirty = false,
+        isDirty = sessionDirty,
         sheetObjects = session.sheetObjects,
         selectedObjectId = null,
         selectedObjectIds = emptySet(),
@@ -462,7 +465,8 @@ fun MasuSheetViewModel.onMergeHandoffWorkbookSession(session: OpenWorkbookSessio
             .copy(title = finalTitle, sessionId = sid)
     }
 
-    val decorated = decorateWithCustomSizes(snap.copy(title = finalTitle, isDirty = false))
+    val sessionDirty = session.viewportSnapshot.isDirty
+    val decorated = decorateWithCustomSizes(snap.copy(title = finalTitle, isDirty = sessionDirty))
     val isEn = _uiState.value.language == "en"
     _uiState.value = _uiState.value.copy(
         activeWorkbookId = newId,
@@ -470,7 +474,7 @@ fun MasuSheetViewModel.onMergeHandoffWorkbookSession(session: OpenWorkbookSessio
         workbookTitle = finalTitle,
         saveDialogBaseName = MasuSheetConfig.extractBaseNameWithoutExtension(finalTitle),
         saveDialogExtension = MasuSheetConfig.extractExtensionOrDefault(finalTitle, "xlsx"),
-        isDirty = false,
+        isDirty = sessionDirty,
         sheetObjects = session.sheetObjects,
         selectedObjectId = null,
         selectedObjectIds = emptySet(),
@@ -616,7 +620,29 @@ internal fun MasuSheetViewModel.applyLoadedDocumentBytes(
         customCellStyles.putAll(persistedOverlay.customCellStyles)
         customSheetMerges.putAll(persistedOverlay.customSheetMerges)
         sizeRevisionBump++
-        restoredObjects = persistedOverlay.sheetObjects
+        val engineNativeObjects = engineGateway.readWorkbookObjects()
+        restoredObjects = persistedOverlay.sheetObjects.map { savedObj ->
+            if (savedObj.kind == SheetObjectKind.SHAPE && savedObj.subType.equals("rectangle", ignoreCase = true)) {
+                val matchingNativeCb = engineNativeObjects.firstOrNull { nativeObj ->
+                    nativeObj.isFormControlCheckbox &&
+                        nativeObj.sheetIndex == savedObj.sheetIndex &&
+                        kotlin.math.abs(nativeObj.xPt - savedObj.xPt) <= 2.5f &&
+                        kotlin.math.abs(nativeObj.yPt - savedObj.yPt) <= 2.5f
+                }
+                if (matchingNativeCb != null) {
+                    savedObj.copy(
+                        id = matchingNativeCb.id,
+                        subType = matchingNativeCb.subType,
+                        strokeColor = 0,
+                        strokeWidthPt = 0f
+                    )
+                } else {
+                    savedObj
+                }
+            } else {
+                savedObj
+            }
+        }
         restoredPivots = persistedOverlay.pivotTables
         restoredTabColors = persistedOverlay.sheetTabColors
         restoredComments = persistedOverlay.cellComments

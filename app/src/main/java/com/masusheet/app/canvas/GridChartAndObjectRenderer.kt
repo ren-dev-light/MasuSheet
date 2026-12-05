@@ -67,27 +67,107 @@ internal fun MasuSheetNativeGridView.drawSheetObjectsOverlay(canvas: Canvas, she
                 if (hasFill) {
                     objectPaint.style = Paint.Style.FILL
                     objectPaint.color = obj.fillColor
-                    drawShapeGeometry(canvas, rect, obj.subType, objectPaint)
+                    if (obj.isFormControlCheckbox) {
+                        canvas.drawRoundRect(rect, 2.5f * density, 2.5f * density, objectPaint)
+                    } else {
+                        drawShapeGeometry(canvas, rect, obj.subType, objectPaint)
+                    }
                 }
 
                 if (obj.strokeWidthPt > 0.05f && obj.strokeColor != 0) {
                     objectPaint.style = Paint.Style.STROKE
                     objectPaint.strokeWidth = (obj.strokeWidthPt * density * zoomScale).coerceAtLeast(1f)
                     objectPaint.color = obj.strokeColor
-                    drawShapeGeometry(canvas, rect, obj.subType, objectPaint)
+                    if (obj.isFormControlCheckbox) {
+                        canvas.drawRoundRect(rect, 2.5f * density, 2.5f * density, objectPaint)
+                    } else {
+                        drawShapeGeometry(canvas, rect, obj.subType, objectPaint)
+                    }
                 }
 
-                // Skip drawing static text if this exact shape is currently being edited in-place
                 val isBeingEditedInPlace = container.isEditingInCell &&
                     container.editingObjectId == obj.id &&
                     container.editingObjectTargetType == InPlaceObjectEditTargetType.OBJECT_MAIN_TEXT
-                if (obj.title.isNotBlank() && !isBeingEditedInPlace) {
-                    val fgCol = when {
-                        obj.textColor != 0 -> obj.textColor
-                        !hasFill -> if (isDarkTheme) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
-                        obj.fillColor == 0xFFFFFFFF.toInt() || obj.fillColor == 0xFFEAB308.toInt() -> 0xFF0F172A.toInt()
-                        else -> 0xFFFFFFFF.toInt()
+                val fillR = (obj.fillColor ushr 16) and 0xFF
+                val fillG = (obj.fillColor ushr 8) and 0xFF
+                val fillB = obj.fillColor and 0xFF
+                val isLightFill = hasFill && (0.299f * fillR + 0.587f * fillG + 0.114f * fillB) >= 155f
+                val fgCol = when {
+                    obj.textColor != 0 -> obj.textColor
+                    !hasFill -> if (isDarkTheme) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
+                    isLightFill -> 0xFF0F172A.toInt()
+                    else -> 0xFFFFFFFF.toInt()
+                }
+
+                if (obj.isFormControlCheckbox) {
+                    val clipSave = canvas.save()
+                    canvas.clipRect(rect)
+                    val boxSize = (11.5f * density * zoomScale).coerceIn(
+                        8.5f * density,
+                        min(17f * density, (rect.height() - 3f * density).coerceAtLeast(8.5f * density))
+                    )
+                    val labelText = obj.title.trim()
+                    val boxLeft = if (labelText.isEmpty() && rect.width() <= boxSize + 12f * density) {
+                        rect.left + ((rect.width() - boxSize) * 0.5f).coerceAtLeast(1.5f * density)
+                    } else {
+                        rect.left + 3.5f * density * zoomScale.coerceIn(0.8f, 1.4f)
                     }
+                    val boxTop = rect.centerY() - boxSize * 0.5f
+                    val boxRect = RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize)
+                    val cornerR = min(2.6f * density, boxSize * 0.24f)
+                    if (obj.isFormControlChecked) {
+                        checkboxBoxPaint.style = Paint.Style.FILL
+                        checkboxBoxPaint.color = 0xFF1F9D55.toInt()
+                        canvas.drawRoundRect(boxRect, cornerR, cornerR, checkboxBoxPaint)
+                        checkboxCheckPaint.strokeWidth = (1.7f * density).coerceAtLeast(1.4f)
+                        val x1 = boxRect.left + boxSize * 0.22f
+                        val y1 = boxRect.top + boxSize * 0.52f
+                        val x2 = boxRect.left + boxSize * 0.44f
+                        val y2 = boxRect.top + boxSize * 0.74f
+                        val x3 = boxRect.left + boxSize * 0.78f
+                        val y3 = boxRect.top + boxSize * 0.28f
+                        canvas.drawLine(x1, y1, x2, y2, checkboxCheckPaint)
+                        canvas.drawLine(x2, y2, x3, y3, checkboxCheckPaint)
+                    } else {
+                        checkboxBoxPaint.style = Paint.Style.FILL
+                        checkboxBoxPaint.color = if (isDarkTheme && !hasFill) 0xFF1E293B.toInt() else 0xFFFFFFFF.toInt()
+                        canvas.drawRoundRect(boxRect, cornerR, cornerR, checkboxBoxPaint)
+                        checkboxBoxPaint.style = Paint.Style.STROKE
+                        checkboxBoxPaint.strokeWidth = (1.4f * density).coerceAtLeast(1.1f)
+                        checkboxBoxPaint.color = if (isDarkTheme && !hasFill) 0xFF94A3B8.toInt() else 0xFF475569.toInt()
+                        canvas.drawRoundRect(boxRect, cornerR, cornerR, checkboxBoxPaint)
+                    }
+
+                    if (labelText.isNotEmpty() && !isBeingEditedInPlace) {
+                        textPaint.color = fgCol
+                        textPaint.typeface = Typeface.DEFAULT
+                        val baseTextSize = 9.2f * density * zoomScale
+                        textPaint.textSize = baseTextSize
+                        val labelLeft = boxRect.right + 3.8f * density * zoomScale.coerceIn(0.8f, 1.4f)
+                        val availW = (rect.right - labelLeft - 2f * density).coerceAtLeast(10f)
+                        val isTallMultiLineBox = rect.height() >= 27f * density * zoomScale && !labelText.contains('\n')
+                        if (!isTallMultiLineBox && !labelText.contains('\n')) {
+                            val rawW = textPaint.measureText(labelText)
+                            if (rawW > availW && rawW > 1f) {
+                                textPaint.textSize = (baseTextSize * (availW / rawW)).coerceAtLeast(7.6f * density * zoomScale)
+                            }
+                            val fm = textPaint.fontMetrics
+                            val baseline = rect.centerY() - (fm.descent + fm.ascent) * 0.5f
+                            canvas.drawText(labelText, labelLeft, baseline, textPaint)
+                        } else {
+                            val lines = wrapTextIntoLines(labelText, availW, textPaint)
+                            val fm = textPaint.fontMetrics
+                            val lh = (fm.descent - fm.ascent + 1.5f * density)
+                            val totalH = lines.size * lh
+                            var curBaseline = rect.centerY() - totalH * 0.5f - fm.ascent
+                            for (line in lines) {
+                                canvas.drawText(line, labelLeft, curBaseline, textPaint)
+                                curBaseline += lh
+                            }
+                        }
+                    }
+                    canvas.restoreToCount(clipSave)
+                } else if (obj.title.isNotBlank() && !isBeingEditedInPlace) {
                     textPaint.color = fgCol
                     textPaint.textSize = 12f * density * zoomScale
                     textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)

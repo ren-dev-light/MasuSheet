@@ -386,6 +386,7 @@ fn sample() -> Workbook {
             align: Some(ShapeTextAlign::Right),
             anchor: Some(ShapeTextAnchor::Bottom),
             rtl: true,
+            ..Default::default()
         },
     });
     let base_chart = Chart {
@@ -1498,4 +1499,52 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
     let t = b.tables.first().expect("the table survived");
     assert!(t.filter.is_empty(), "the criteria landed on the wrong table column: {:?}", t.filter);
     assert!(b.autofilter.is_none(), "a sheet filter inside a table would be invalid");
+}
+
+#[test]
+fn checkbox_drawing_export_emits_unique_ids_and_dark_contrast_text() {
+    let mut wb = Workbook::new();
+    let s = wb.sheet_mut(0).unwrap();
+    // Duplicate control_shape_id (e.g. copy-pasted checkbox) + yellow #FFFF00 fill without preserved VML
+    for (idx, label) in ["同意する", "同意する (コピー)"].into_iter().enumerate() {
+        s.shapes.push(Shape {
+            id: (idx + 1) as u32,
+            kind: ShapeKind::CheckBox,
+            anchor: Anchor {
+                cell: at("B2"),
+                dx: 0.0,
+                dy: (idx as f32) * 24.0,
+                width: 96.0,
+                height: 20.0,
+                mode: AnchorMode::MoveOnly,
+            },
+            fill: Color::Rgb(0xFFFF00),
+            line: Color::Auto,
+            text: label.into(),
+            format: ShapeFormat {
+                no_line: true,
+                checked: idx == 0,
+                control_shape_id: Some(1025),
+                ..Default::default()
+            },
+        });
+    }
+    let out = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&out).unwrap();
+    let dxml = String::from_utf8(pkg.read("xl/drawings/drawing1.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        dxml.contains("<a:srgbClr val=\"000000\"/>"),
+        "Yellow CheckBox fallback text must emit explicit black srgbClr so Excel does not default to white: {dxml}"
+    );
+    assert_eq!(
+        dxml.matches("id=\"1025\"").count(),
+        1,
+        "Duplicate control_shape_id must be deduplicated in cNvPr id attributes: {dxml}"
+    );
+    let (back, rep) = read_xlsx(&out).unwrap();
+    assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
+    let cbs: Vec<_> = back.sheet(0).unwrap().shapes.iter().filter(|sh| sh.kind == ShapeKind::CheckBox).collect();
+    assert_eq!(cbs.len(), 2);
+    assert!(cbs[0].format.checked);
+    assert!(!cbs[1].format.checked);
 }

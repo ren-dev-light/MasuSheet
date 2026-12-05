@@ -213,6 +213,7 @@ import com.masusheet.app.viewmodel.onTogglePivotFieldsPane
 import com.masusheet.app.viewmodel.onTogglePivotRepeatLabels
 import com.masusheet.app.viewmodel.onTogglePivotRowGroupCollapse
 import com.masusheet.app.viewmodel.onToggleToolbar
+import com.masusheet.app.viewmodel.onQuickSaveOrSaveAsAsync
 import com.masusheet.app.viewmodel.onTriggerExportPdfAsync
 import com.masusheet.app.viewmodel.onTriggerSaveAsync
 import com.masusheet.app.viewmodel.onUndoLastAiEdit
@@ -577,6 +578,10 @@ fun MasuSheetScreen(
                     },
                     onOpenDocumentClick = launchOpenDocument,
                     onSaveClick = {
+                        commitActiveInCellEditIfNeeded()
+                        viewModel.onQuickSaveOrSaveAsAsync()
+                    },
+                    onSaveAsClick = {
                         commitActiveInCellEditIfNeeded()
                         viewModel.onTriggerSaveAsync()
                     },

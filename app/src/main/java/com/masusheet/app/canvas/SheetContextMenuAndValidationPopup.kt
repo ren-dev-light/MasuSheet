@@ -43,6 +43,7 @@ import com.masusheet.app.viewmodel.onHideSelectedColumns
 import com.masusheet.app.viewmodel.onHideSelectedRows
 import com.masusheet.app.viewmodel.onInsertChart
 import com.masusheet.app.viewmodel.onInsertImageBytes
+import com.masusheet.app.viewmodel.onToggleFormCheckboxObject
 import com.masusheet.app.viewmodel.onInsertSparkline
 import com.masusheet.app.viewmodel.onOpenChartAxisFormatDialog
 import com.masusheet.app.viewmodel.onOpenChartSelectDataDialog
@@ -804,6 +805,11 @@ fun MasuSheetNativeSheetContainer.showContextMenuAt(
                 }
                 addDivider()
             } else if (targetObj != null) {
+                if (targetObj.isFormControlCheckbox) {
+                    addMenuItem(if (isEn) "☑ Toggle Checkbox" else "☑ チェック状態を切り替え") {
+                        viewModel.onToggleFormCheckboxObject(targetObj.id)
+                    }
+                }
                 addMenuItem("✏️ キャンバス上で文字・タイトルを編集") {
                     openInObjectEditor(targetObj)
                 }

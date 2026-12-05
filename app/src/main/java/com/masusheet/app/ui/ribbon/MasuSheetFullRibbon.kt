@@ -85,6 +85,7 @@ fun MasuSheetFullRibbon(
     onCommand: (String, String) -> Unit,
     onOpenDocumentClick: () -> Unit,
     onSaveClick: () -> Unit,
+    onSaveAsClick: () -> Unit = onSaveClick,
     onExportPdfClick: () -> Unit,
     onLoadSampleClick: (String) -> Unit,
     onNextSampleClick: () -> Unit,
@@ -217,10 +218,15 @@ fun MasuSheetFullRibbon(
                         )
                     }
                     MasuSheetPillButton(
-                        label = "💾 ファイル保存",
-                        highlight = state.isSaveDialogVisible,
+                        label = "💾 上書き保存",
                         tag = "ms_btn_save",
                         onClick = onSaveClick
+                    )
+                    MasuSheetPillButton(
+                        label = "📥 名前を付けて保存",
+                        highlight = state.isSaveDialogVisible,
+                        tag = "ms_btn_save_as",
+                        onClick = onSaveAsClick
                     )
                     MasuSheetPillButton(
                         label = "📄 PDF出力",
@@ -598,7 +604,8 @@ fun MasuSheetFullRibbon(
                                 SpreadsheetTallRibbonButton("📄", "📄 新規空白ブック", onClick = onNewBlankWorkbookClick)
                                 SpreadsheetTallRibbonButton("📂", "📂 ファイルを開く (.xlsx/.csv/.ods)", onClick = onOpenDocumentClick)
                                 SpreadsheetTallRibbonButton("🪟", "🪟 別ウィンドウを起動 (2画面独立)", highlight = true, onClick = { onOpenNewWindowClick(false) })
-                                SpreadsheetTallRibbonButton("💾", "💾 名前を付けて保存 (拡張子選択・既存名反映)", onClick = onSaveClick)
+                                SpreadsheetTallRibbonButton("💾", "💾 上書き保存 (Ctrl+S)", onClick = onSaveClick)
+                                SpreadsheetTallRibbonButton("📥", "📥 名前を付けて保存 (拡張子選択・既存名反映)", highlight = state.isSaveDialogVisible, onClick = onSaveAsClick)
                                 SpreadsheetTallRibbonButton("📕", "📄 PDFとして出力 (.pdf)", onClick = onExportPdfClick)
                             }
                             SpreadsheetRibbonGroupDivider()

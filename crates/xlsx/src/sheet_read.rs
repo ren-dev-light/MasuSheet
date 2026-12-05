@@ -285,7 +285,248 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
             }
         }
     }
+    read_form_control_checkboxes(cx, &root, &rels, &mut sheet);
     Ok(sheet)
+}
+
+fn collect_el_text_recursive(el: &El, out: &mut String, depth: usize) {
+    if depth > xml::MAX_DEPTH {
+        return;
+    }
+    out.push_str(&el.text);
+    for child in &el.children {
+        collect_el_text_recursive(child, out, depth + 1);
+    }
+}
+
+fn parse_spid_num(raw: &str) -> Option<u32> {
+    if let Some((_, tail)) = raw.rsplit_once("_s") {
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    } else {
+        raw.trim().parse::<u32>().ok()
+    }
+}
+
+fn read_control_anchor(a: &El, sheet: &Sheet) -> Option<gridcraft_model::Anchor> {
+    let from = a.child("from")?;
+    let to = a.child("to")?;
+    let marker = |m: &El| -> (CellRef, f32, f32) {
+        let num = |k: &str| m.child(k).and_then(|c| c.text.trim().parse::<i64>().ok());
+        let col = num("col").unwrap_or(0).clamp(0, MAX_COLS as i64 - 1) as u32;
+        let row = num("row").unwrap_or(0).clamp(0, MAX_ROWS as i64 - 1) as u32;
+        let emu = |v: Option<i64>| v.map(|e| (e as f64 / crate::tables::EMU_PER_PX).clamp(0.0, 1e7) as f32).unwrap_or(0.0);
+        (CellRef::new(row, col), emu(num("colOff")), emu(num("rowOff")))
+    };
+    let (c1, dx1, dy1) = marker(from);
+    let (c2, dx2, dy2) = marker(to);
+    let x1 = sheet.col_left(c1.col) + f64::from(dx1);
+    let y1 = sheet.row_top(c1.row) + f64::from(dy1);
+    let x2 = sheet.col_left(c2.col) + f64::from(dx2);
+    let y2 = sheet.row_top(c2.row) + f64::from(dy2);
+    Some(gridcraft_model::Anchor {
+        cell: c1,
+        dx: dx1,
+        dy: dy1,
+        width: (x2 - x1).max(16.0) as f32,
+        height: (y2 - y1).max(14.0) as f32,
+        mode: gridcraft_model::AnchorMode::MoveOnly,
+    })
+}
+
+fn parse_vml_checkbox_anchor(anchor_text: &str, sheet: &Sheet) -> Option<gridcraft_model::Anchor> {
+    let vals: Vec<u32> = anchor_text.split(',').map(|p| p.trim().parse::<u32>().ok()).collect::<Option<_>>()?;
+    let [c1, dx1, r1, dy1, c2, dx2, r2, dy2] = <[u32; 8]>::try_from(vals).ok()?;
+    if c1.max(c2) >= MAX_COLS || r1.max(r2) >= MAX_ROWS {
+        return None;
+    }
+    let x1 = sheet.col_left(c1) + f64::from(dx1);
+    let y1 = sheet.row_top(r1) + f64::from(dy1);
+    let x2 = sheet.col_left(c2) + f64::from(dx2);
+    let y2 = sheet.row_top(r2) + f64::from(dy2);
+    Some(gridcraft_model::Anchor {
+        cell: CellRef::new(r1, c1),
+        dx: dx1 as f32,
+        dy: dy1 as f32,
+        width: (x2 - x1).max(16.0) as f32,
+        height: (y2 - y1).max(14.0) as f32,
+        mode: gridcraft_model::AnchorMode::MoveOnly,
+    })
+}
+
+fn walk_vml_checkbox_shapes<'a>(el: &'a El, out: &mut Vec<&'a El>, depth: usize) {
+    if depth > xml::MAX_DEPTH {
+        return;
+    }
+    for child in &el.children {
+        if child.name == "shape" {
+            if child.child("ClientData").and_then(|cd| cd.attr("ObjectType")).is_some_and(|t| t.eq_ignore_ascii_case("Checkbox")) {
+                out.push(child);
+            }
+        } else {
+            walk_vml_checkbox_shapes(child, out, depth + 1);
+        }
+    }
+}
+
+/// Enriches or populates `ShapeKind::CheckBox` objects from worksheet `<controls>` (`ctrlProps`) and
+/// legacy `vmlDrawing` (`<x:ClientData ObjectType="Checkbox">`) so checked states, yellow fills, and
+/// empty-label Form Control checkboxes import accurately without duplicating DrawingML shadow shapes.
+fn read_form_control_checkboxes(cx: &mut Ctx<'_>, root: &El, rels: &[Rel], sheet: &mut Sheet) {
+    use gridcraft_model::{Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor};
+
+    let mut ctrl_by_spid: HashMap<u32, (bool, Option<gridcraft_model::Anchor>, String)> = HashMap::new();
+    if let Some(controls_el) = root.child("controls") {
+        let ctrl_nodes: Vec<&El> = controls_el
+            .children
+            .iter()
+            .flat_map(|c| {
+                if c.name == "control" {
+                    vec![c]
+                } else if c.name == "AlternateContent" {
+                    c.child("Choice").or_else(|| c.child("Fallback")).map(|ch| ch.kids("control").collect()).unwrap_or_default()
+                } else {
+                    vec![]
+                }
+            })
+            .collect();
+        for ctrl in ctrl_nodes {
+            let Some(spid) = ctrl.attr_u32("shapeId") else { continue };
+            let Some(rid) = ctrl.attr("id") else { continue };
+            let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external) else { continue };
+            let Ok(Some(fp)) = cx.pkg.read_xml(&rel.target) else { continue };
+            if !fp.attr("objectType").is_some_and(|t| t.eq_ignore_ascii_case("CheckBox")) {
+                continue;
+            }
+            let checked = fp.attr("checked").is_some_and(|v| v.eq_ignore_ascii_case("Checked") || v == "1" || v.eq_ignore_ascii_case("true"));
+            let anchor = ctrl.child("controlPr").and_then(|cp| cp.child("anchor")).and_then(|a| read_control_anchor(a, sheet));
+            let name = ctrl.attr("name").unwrap_or("").trim().to_string();
+            ctrl_by_spid.insert(spid, (checked, anchor, name));
+        }
+    }
+
+    for rel in rels.iter().filter(|r| r.kind == "vmlDrawing") {
+        let Ok(Some(vml_xml)) = cx.pkg.read_xml(&rel.target) else { continue };
+        let mut vml_shapes = Vec::new();
+        walk_vml_checkbox_shapes(&vml_xml, &mut vml_shapes, 0);
+        for vs in vml_shapes {
+            let spid = vs.attr("spid").and_then(parse_spid_num).or_else(|| vs.attr("id").and_then(parse_spid_num));
+            let cd = vs.child("ClientData");
+            let vml_checked = cd
+                .and_then(|c| c.child("Checked"))
+                .is_some_and(|ch| {
+                    let t = ch.text.trim();
+                    t.is_empty() || t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("checked")
+                });
+            let vml_fill = if vs.attr("filled") == Some("f") {
+                Color::Auto
+            } else {
+                vs.attr("fillcolor").and_then(|fc| Color::from_hex(fc.trim_start_matches('#'))).unwrap_or(Color::Auto)
+            };
+            let has_textbox = vs.child("textbox").is_some();
+            let vml_label = vs
+                .child("textbox")
+                .map(|tb| {
+                    let mut raw = String::new();
+                    collect_el_text_recursive(tb, &mut raw, 0);
+                    if raw.trim().is_empty() { String::new() } else { raw.trim().to_string() }
+                })
+                .unwrap_or_default();
+            let vml_anchor = cd.and_then(|c| c.child("Anchor")).and_then(|a| parse_vml_checkbox_anchor(&a.text, sheet));
+
+            let ctrl_entry = spid.and_then(|id| ctrl_by_spid.remove(&id));
+            let checked = ctrl_entry.as_ref().is_some_and(|(c, _, _)| *c) || vml_checked;
+            let resolved_anchor = ctrl_entry.as_ref().and_then(|(_, a, _)| *a).or(vml_anchor);
+            let resolved_label = if has_textbox {
+                vml_label
+            } else {
+                ctrl_entry
+                    .as_ref()
+                    .map(|(_, _, n)| n.clone())
+                    .filter(|n| !crate::drawing::is_checkbox_shape_name(n))
+                    .unwrap_or_default()
+            };
+
+            let target_xy = resolved_anchor.map(|a| (sheet.col_left(a.cell.col) + f64::from(a.dx), sheet.row_top(a.cell.row) + f64::from(a.dy)));
+            let existing_idx = sheet.shapes.iter().position(|s| {
+                (spid.is_some() && s.format.control_shape_id == spid)
+                    || (s.kind == ShapeKind::CheckBox
+                        && target_xy.is_some_and(|(tx, ty)| {
+                            let sx = sheet.col_left(s.anchor.cell.col) + f64::from(s.anchor.dx);
+                            let sy = sheet.row_top(s.anchor.cell.row) + f64::from(s.anchor.dy);
+                            (sx - tx).abs() < 6.0 && (sy - ty).abs() < 6.0
+                        }))
+            });
+
+            if let Some(idx) = existing_idx {
+                let s = &mut sheet.shapes[idx];
+                s.kind = ShapeKind::CheckBox;
+                s.format.checked = checked;
+                s.format.no_line = true;
+                if spid.is_some() {
+                    s.format.control_shape_id = spid;
+                }
+                if vml_fill != Color::Auto {
+                    s.fill = vml_fill;
+                }
+                if has_textbox {
+                    s.text = resolved_label;
+                }
+                if let Some(a) = resolved_anchor
+                    && (s.anchor.width < 1.0 || s.anchor.height < 1.0)
+                {
+                    s.anchor = a;
+                }
+            } else if let Some(anchor) = resolved_anchor {
+                let id = cx.next_object_id();
+                sheet.shapes.push(Shape {
+                    id,
+                    kind: ShapeKind::CheckBox,
+                    anchor,
+                    fill: vml_fill,
+                    line: Color::Auto,
+                    text: resolved_label,
+                    format: ShapeFormat {
+                        no_line: true,
+                        checked,
+                        control_shape_id: spid,
+                        font_size: Some(9.0),
+                        align: Some(ShapeTextAlign::Left),
+                        anchor: Some(ShapeTextAnchor::Middle),
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+
+    for (spid, (checked, anchor, name)) in ctrl_by_spid {
+        if let Some(s) = sheet.shapes.iter_mut().find(|s| s.format.control_shape_id == Some(spid)) {
+            s.kind = ShapeKind::CheckBox;
+            s.format.checked = checked;
+            s.format.no_line = true;
+        } else if let Some(anchor) = anchor {
+            let id = cx.next_object_id();
+            let label = if crate::drawing::is_checkbox_shape_name(&name) { String::new() } else { name };
+            sheet.shapes.push(Shape {
+                id,
+                kind: ShapeKind::CheckBox,
+                anchor,
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: label,
+                format: ShapeFormat {
+                    no_line: true,
+                    checked,
+                    control_shape_id: Some(spid),
+                    font_size: Some(9.0),
+                    align: Some(ShapeTextAlign::Left),
+                    anchor: Some(ShapeTextAnchor::Middle),
+                    ..Default::default()
+                },
+            });
+        }
+    }
 }
 
 /// A protection password hash: the iterated attributes (`algorithmName`, `hashValue`,

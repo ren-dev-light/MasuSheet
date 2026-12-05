@@ -74,6 +74,12 @@ fun SpreadsheetOpenSourceLicensesDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val appVersionName = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "1.1.0"
+    }
     var activeTab by remember { mutableStateOf(LicenseDocTab.NOTICE) }
     var loadedText by remember { mutableStateOf("") }
 
@@ -129,9 +135,9 @@ fun SpreadsheetOpenSourceLicensesDialog(
                         )
                         Text(
                             text = if (isEn) {
-                                "MasuSheet v1.0.0 — Dual-licensed under Apache-2.0 OR MIT"
+                                "MasuSheet v$appVersionName — Dual-licensed under Apache-2.0 OR MIT"
                             } else {
-                                "MasuSheet v1.0.0 — Apache-2.0 または MIT デュアルライセンス"
+                                "MasuSheet v$appVersionName — Apache-2.0 または MIT デュアルライセンス"
                             },
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

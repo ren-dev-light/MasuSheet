@@ -114,6 +114,36 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
     let fill = rgb_of(shp.fill, wb);
     let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, (0.75 * b.k).max(0.25)));
+    if shp.kind == ShapeKind::CheckBox {
+        if fill.is_some() || line.is_some() {
+            pg.polygon(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], fill, line);
+        }
+        let box_s = (8.5 * b.k).min((h - 2.0 * b.k).max(4.0 * b.k));
+        let bx = x + 2.5 * b.k;
+        let by = y + (h - box_s) * 0.5;
+        let box_fill = if shp.format.checked { Some([0x1F, 0x9D, 0x55]) } else { Some([0xFF, 0xFF, 0xFF]) };
+        let box_line = Some(([0x47, 0x55, 0x69], (0.65 * b.k).max(0.25)));
+        pg.polygon(&[[bx, by], [bx + box_s, by], [bx + box_s, by + box_s], [bx, by + box_s]], box_fill, box_line);
+        if shp.format.checked {
+            let sw = (1.1 * b.k).max(0.35);
+            pg.stroke_line(bx + box_s * 0.22, by + box_s * 0.52, bx + box_s * 0.44, by + box_s * 0.74, sw, [255, 255, 255]);
+            pg.stroke_line(bx + box_s * 0.44, by + box_s * 0.74, bx + box_s * 0.78, by + box_s * 0.26, sw, [255, 255, 255]);
+        }
+        if !shp.text.trim().is_empty() {
+            let size = shp.format.font_size.unwrap_or(9.0).clamp(1.0, 4000.0) * b.scale;
+            let font = Font::styled(Font::family_for(shp.format.font.as_deref().unwrap_or("")), false, shp.format.italic);
+            let color = shp.format.text_color.and_then(|c| rgb_of(c, wb)).unwrap_or([0x0F, 0x17, 0x2A]);
+            let lx = bx + box_s + 3.0 * b.k;
+            let lines = wrap_lines(&shp.text, font, size, (w - (lx - x) - 2.0 * b.k).max(size));
+            let block_h = lines.len().min(20) as f32 * size * 1.15;
+            let mut yy = y + (h - block_h) * 0.5 + size * 0.8;
+            for l in lines.iter().take(20) {
+                pg.text(lx, yy, size, font, color, l);
+                yy += size * 1.15;
+            }
+        }
+        return;
+    }
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)

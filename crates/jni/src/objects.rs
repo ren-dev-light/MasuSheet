@@ -167,8 +167,8 @@ fn finite_clamped_f64(obj: &Json, key: &str, default_v: f64, min_v: f64, max_v: 
 fn build_object_anchor(sh: &Sheet, obj: &Json) -> Anchor {
     let x_pt = finite_clamped_f64(obj, "xPt", 80.0, 0.0, MAX_COORD_PT);
     let y_pt = finite_clamped_f64(obj, "yPt", 60.0, 0.0, MAX_COORD_PT);
-    let w_pt = finite_clamped_f64(obj, "widthPt", 180.0, 16.0, MAX_DIMENSION_PT) as f32;
-    let h_pt = finite_clamped_f64(obj, "heightPt", 110.0, 16.0, MAX_DIMENSION_PT) as f32;
+    let w_pt = finite_clamped_f64(obj, "widthPt", 180.0, 12.0, MAX_DIMENSION_PT) as f32;
+    let h_pt = finite_clamped_f64(obj, "heightPt", 110.0, 12.0, MAX_DIMENSION_PT) as f32;
     let col = sh.col_at(x_pt);
     let row = sh.row_at(y_pt);
     Anchor {
@@ -516,10 +516,15 @@ fn build_synced_shape(obj: &Json, kind_str: &str, id: u32, anchor: Anchor) -> Sh
         .map_or(0, |v| v as u32);
     let stroke_w = finite_clamped_f64(obj, "strokeWidthPt", 2.0, 0.0, 64.0);
 
+    let sub_lower = sub_type.to_ascii_lowercase();
+    let is_cb_checked = sub_lower == "checkbox_checked";
+    let is_cb_unchecked = sub_lower == "checkbox_unchecked" || sub_lower == "checkbox";
     let shape_kind = if kind_str == "TEXT_BOX" || sub_type.eq_ignore_ascii_case("textbox") {
         ShapeKind::TextBox
+    } else if is_cb_checked || is_cb_unchecked {
+        ShapeKind::CheckBox
     } else {
-        match sub_type.to_ascii_lowercase().as_str() {
+        match sub_lower.as_str() {
             "roundrect" | "round_rect" | "rounded_rect" | "roundedrectangle" => {
                 ShapeKind::RoundedRectangle
             }
@@ -547,6 +552,15 @@ fn build_synced_shape(obj: &Json, kind_str: &str, id: u32, anchor: Anchor) -> Sh
     } else {
         title_str.to_string()
     };
+    let control_shape_id = if shape_kind == ShapeKind::CheckBox {
+        obj.get("id")
+            .and_then(Json::as_str)
+            .filter(|raw_id| raw_id.starts_with("ooxml_cb_"))
+            .and_then(|raw_id| raw_id.rsplit('_').next())
+            .and_then(|num| num.parse::<u32>().ok())
+    } else {
+        None
+    };
 
     Shape {
         id,
@@ -557,6 +571,8 @@ fn build_synced_shape(obj: &Json, kind_str: &str, id: u32, anchor: Anchor) -> Sh
         text: body,
         format: ShapeFormat {
             no_line: stroke_raw == 0 || stroke_w <= 0.0,
+            checked: is_cb_checked,
+            control_shape_id,
             ..Default::default()
         },
     }
@@ -771,6 +787,14 @@ fn serialize_ooxml_shape(wb: &Workbook, sh: &Sheet, si: usize, sp: &Shape) -> Js
     let y_pt = sh.row_top(sp.anchor.cell.row) + f64::from(sp.anchor.dy);
     let (kind_str, sub_str) = match sp.kind {
         ShapeKind::TextBox => ("TEXT_BOX", "textbox"),
+        ShapeKind::CheckBox => (
+            "SHAPE",
+            if sp.format.checked {
+                "checkbox_checked"
+            } else {
+                "checkbox_unchecked"
+            },
+        ),
         ShapeKind::RoundedRectangle => ("SHAPE", "roundRect"),
         ShapeKind::Ellipse => ("SHAPE", "ellipse"),
         ShapeKind::Triangle => ("SHAPE", "triangle"),
@@ -779,25 +803,31 @@ fn serialize_ooxml_shape(wb: &Workbook, sh: &Sheet, si: usize, sp: &Shape) -> Js
         _ => ("SHAPE", "rectangle"),
     };
     let fill_argb = resolve_argb(&sp.fill, wb);
-    let stroke_argb = if sp.format.no_line {
+    let stroke_argb = if sp.format.no_line || sp.kind == ShapeKind::CheckBox {
         0
     } else {
         let c = resolve_argb(&sp.line, wb);
         if c != 0 { c } else { 0xFF16_3828 }
     };
+    let obj_id = match (sp.kind, sp.format.control_shape_id) {
+        (ShapeKind::CheckBox, Some(spid)) => format!("ooxml_cb_{}_{}_{}", si, sp.id, spid),
+        _ => format!("ooxml_shape_{}_{}", si, sp.id),
+    };
+    let min_w = if sp.kind == ShapeKind::CheckBox { 16.0 } else { 32.0 };
+    let min_h = if sp.kind == ShapeKind::CheckBox { 14.0 } else { 24.0 };
     json!({
-        "id": format!("ooxml_shape_{}_{}", si, sp.id),
+        "id": obj_id,
         "sheetIndex": si,
         "kind": kind_str,
         "subType": sub_str,
         "xPt": x_pt,
         "yPt": y_pt,
-        "widthPt": sp.anchor.width.max(32.0),
-        "heightPt": sp.anchor.height.max(24.0),
+        "widthPt": sp.anchor.width.max(min_w),
+        "heightPt": sp.anchor.height.max(min_h),
         "title": sp.text,
         "text": sp.text,
         "fillColor": fill_argb as i32,
         "strokeColor": stroke_argb as i32,
-        "strokeWidthPt": if sp.format.no_line { 0.0 } else { 2.0 },
+        "strokeWidthPt": if sp.format.no_line || sp.kind == ShapeKind::CheckBox { 0.0 } else { 2.0 },
     })
 }

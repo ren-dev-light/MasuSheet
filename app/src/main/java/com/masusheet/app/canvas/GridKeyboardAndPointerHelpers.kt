@@ -202,6 +202,7 @@ internal fun MasuSheetNativeGridView.handleGenericMotionInput(event: MotionEvent
  * [JA] グラフや画像上で2本指スクロール／ピンチズームを開始した際、1本目による仮ドラッグ移動を元に戻しつつ選択状態を維持します。
  */
 internal fun MasuSheetNativeGridView.cancelPendingObjectDragKeepSelection() {
+    pendingFormCheckboxToggleId = null
     if (draggingObjectId == null) return
     sheetObjects = viewModel.uiState.value.sheetObjects
     draggingObjectId = null

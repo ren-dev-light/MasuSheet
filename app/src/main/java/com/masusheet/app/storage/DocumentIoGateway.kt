@@ -227,7 +227,11 @@ class ContentResolverDocumentGateway(
                 }
                 true
             } else {
-                context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                val outStream = sequenceOf("wt", "rwt", "w").firstNotNullOfOrNull { mode ->
+                    runCatching { context.contentResolver.openOutputStream(uri, mode) }.getOrNull()
+                }
+                outStream?.use { out ->
+                    runCatching { (out as? java.io.FileOutputStream)?.channel?.truncate(0L) }
                     out.write(bytes)
                     out.flush()
                     true
